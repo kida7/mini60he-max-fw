@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MINI60HE MAX</title>
+<meta name="theme-color" content="#1b1f26">
+<link rel="icon" href="icon.svg"><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <strong>MINI60HE MAX</strong>
+  <p id="status" role="status"></p>
+  <span id="battery"></span>
+  <select id="lang"></select>
+  <button id="connect" class="main"></button>
+</header>
+<section id="welcome"><div id="hero" class="stage"></div><h1 data-t="welcome"></h1><p data-t="intro"></p>
+  <div class="row"><button id="connect2" class="main" data-t="connect"></button><button id="demo" data-t="demo"></button></div>
+  <p><a href="#/firmware" data-t="fw_link"></a></p></section>
+<div id="app" hidden>
+  <nav id="nav"></nav>
+  <main>
+    <div id="top"></div>
+    <div id="board"></div>
+    <div id="panel"></div>
+    <details><summary data-t="log"></summary><pre id="log"></pre></details>
+  </main>
+</div>
+<footer id="savebar" hidden><span data-t="unsaved"></span><button id="undo"></button><button id="redo"></button><button id="discard" data-t="discard"></button><button id="save" class="main" data-t="save"></button></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
