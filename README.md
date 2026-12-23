@@ -6,17 +6,15 @@ Dự án không chính thức cho bàn phím AULA MINI60HE MAX (USB `0C45:80A1`)
 
 ## Nạp hoặc cập nhật firmware
 
-1. Cắm dây USB và gạt công tắc bàn phím về USB. Không nạp được qua dongle 2.4G.
+1. Kết nối bàn phím bằng dây USB hoặc dongle 2.4G. Bluetooth có trên trang nhưng còn thử nghiệm.
 2. Mở [mục Firmware](https://kida7.github.io/mini60he-max-fw/#/firmware), bấm **Kết nối**, rồi **Nạp bản vá** hoặc **Cập nhật**.
-3. Nếu trang hỏi chọn bàn phím lần nữa, bấm **Chọn bàn phím**. Không rút dây cho tới khi xong.
+3. Bàn phím nhận bản mới trong lúc vẫn chạy, rồi tự khởi động lại. Cài đặt, macro và hiệu chuẩn được giữ nguyên.
 
-Trang tải về một bản sao lưu trước khi nạp và ghi lại cài đặt sau đó. Macro không giữ lại được. Để quay về bản gốc, chọn bộ cập nhật `.exe` của hãng ở phần **Nạp từ tệp**.
-
-Nếu lần nạp bị dừng giữa chừng, giữ nguyên dây và dùng **Nạp lại từ chế độ nạp** trong cùng mục.
+Cách này cần firmware V1.53 (gốc hoặc đã vá). Với bản khác, để quay về bản gốc, hoặc khi bàn phím kẹt không gõ được, dùng **Nạp bằng chế độ nạp** hoặc **Nạp từ tệp** trong cùng mục. Hai cách đó cần dây USB và làm mất macro.
 
 ## Rủi ro
 
-Nạp firmware có thể làm hỏng bàn phím, bạn tự chịu rủi ro. Việc nạp từ trang mới thử với bàn phím giả lập: các gói gửi đi giống hệt bộ cập nhật của hãng, nhưng chưa thử trên bàn phím thật. Chưa rõ có luôn cứu được khi mất điện giữa lúc nạp hay không.
+Nạp firmware có thể làm hỏng bàn phím, bạn tự chịu rủi ro. Mọi cách nạp mới được thử trong bộ mô phỏng chạy mã firmware, chưa thử trên bàn phím thật. Đừng tắt bàn phím hay ngắt điện trong lúc cập nhật. Lần cập nhật đầu tiên có một khoảnh khắc rất ngắn mà mất điện có thể làm bàn phím không khởi động được.
 
 Tệp trong `docs/firmware` là firmware V1.53 của hãng đã sửa. Bản quyền phần gốc thuộc về hãng.
 

@@ -4,8 +4,9 @@ export const PORT = { vendorId: 0x0c45, productId: 0x80a1, usagePage: 0xff67, us
 export const LINKS = [
   { name: "USB", vendorId: 0x0c45, productId: 0x80a1, usagePage: 0xff68, usage: 0x61, report: 64, gap: 0, timeout: 600, live: true },
   { name: "2.4G", vendorId: 0x0c45, productId: 0xfefc, usagePage: 0xff80, usage: 0x01, report: 32, gap: 28, timeout: 900 },
+  { name: "Bluetooth", vendorId: 0x0c45, productId: 0xfefe, usagePage: 0xffe0, usage: 0xffe4, report: 32, gap: 10, timeout: 1500 },   // docs/bluetooth.js
 ];
-export const FILTERS = [...LINKS, PORT].map(({ vendorId, productId, usagePage, usage }) => ({ vendorId, productId, usagePage, usage }));
+export const FILTERS = [...LINKS.filter((l) => l.name !== "Bluetooth"), PORT].map(({ vendorId, productId, usagePage, usage }) => ({ vendorId, productId, usagePage, usage }));
 export const BLOCKS = {
   info: { read: 0x10, size: 56 },
   game: { read: 0x11, write: 0x21, size: 56 },
@@ -79,6 +80,10 @@ export class Keyboard {
 
   /** Live key travel, USB only. Only flips a flag in RAM (checked in tests/emulate_travel.py); keys report while they are pressed. */
   stream(on) { return this.#serial(() => this.#exchange(on ? 0x66 : 0x67, 0, 0, false, null, 2)); }
+
+  /** One command as it is, for updates (docs/air.js). step: payload bytes per message. */
+  command(cmd, addr, len, payload, tries) { return this.#serial(() => this.#exchange(cmd, addr, len, true, payload, tries)); }
+  get step() { return this.link.report - 8; }
 
   read(name, tries) { return this.#serial(() => this.#read(name, tries)); }
   async #read(name, tries) {
@@ -166,7 +171,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 3;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 4;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],

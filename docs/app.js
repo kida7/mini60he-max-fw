@@ -3,6 +3,8 @@ import { LANGS, pickLang, translate } from "./i18n.js";
 import { load as loadEffects, Player, paint as paintPicture, seen } from "./effects.js";
 import { parse, format } from "./route.js";
 import * as F from "./flash.js";
+import * as A from "./air.js";
+import * as B from "./bluetooth.js";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter((k) => k !== null && k !== undefined && k !== false)); return n; };
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
@@ -586,6 +588,28 @@ async function install(image) {
     if (device) await write(device); else phase("pick");
   } catch (e) { failed(e); if (from && kb === from && saved) { carry = null; await connect(from.device); } }
 }
+/** The usual way, on whatever link is open: the keyboard receives the new version while it runs, then restarts into it. Settings stay where they are. */
+async function update(image) {
+  if (busy || dirty().length) return;
+  const on = kb; let sent = false, awake;
+  try {
+    busy = true; job = { image, air: true }; phase("prepare"); try { awake = await navigator.wakeLock?.request("screen"); } catch { /* the user keeps the computer awake */ }
+    if (streaming) { await kb.stream(false); streaming = false; }
+    if (await A.send(kb, image, phase)) {
+      sent = true; phase("start"); await A.restart(kb);
+      if (on.link.live) { await kb.close().catch(() => {}); saved = draft = info = kb = null; past = []; future = []; }              // over USB it comes back as a new connection
+      else await A.check(kb, image);
+    }
+    phase("done", 1); busy = false; status("fw_done"); render(); if (kb) await connect(kb.device); else later();
+  } catch (e) { failed(e); if (sent) { job.restarted = true; render(); } else if (kb?.device.opened) ready(); }
+  finally { awake?.release().catch(() => {}); }
+}
+async function connectBluetooth() {
+  if (busy) return; let device;
+  try { device = await B.request(); } catch (e) { if (e.name !== "NotFoundError") status("bt_failed"); return; }
+  device.addEventListener("disconnect", () => { if (kb?.device === device && !flashing()) status("unplugged"); });
+  await connect(device);
+}
 async function pickBoot() {
   try { const [device] = await navigator.hid.requestDevice({ filters: [F.BOOT, P.PORT] }); if (!device) return; if (!device.opened) await device.open(); return device; }
   catch (e) { failed(e); }
@@ -611,22 +635,23 @@ function fwPage() {
     return [card(el("h2", {}, t("fw_p_" + job.phase)), !pick && el("div", { className: "row" }, bar, el("span", { id: "percent" }, job.phase === "write" ? Math.floor(job.at * 100) + "%" : "")),
       help(t(pick ? "fw_pick_help" : "fw_wait"), pick ? "" : "warn"), pick && el("div", { className: "row" }, btn(t("fw_pick"), async () => { const d = await pickBoot(); if (d) write(d); }, { className: "main" }), btn(t("fw_stop"), () => { job = null; busy = false; status("idle"); render(); })))];
   }
-  const usb = !demo && kb?.link.live && kb.device.opened, wait = !usb || !!dirty().length || busy, file = el("input", { type: "file", accept: ".bin,.exe", hidden: true, onchange: async () => {
+  const open = !demo && !!kb?.device.opened, usb = open && kb.link.live, wait = !open || !!dirty().length || busy, file = el("input", { type: "file", accept: ".bin,.exe", hidden: true, onchange: async () => {
     if (!file.files[0]) return; const image = F.findImage(new Uint8Array(await file.files[0].arrayBuffer())); if (!image) return status("fw_file");
     chosen = { name: file.files[0].name, image }; render();
   } });
   const result = job?.phase === "done" ? card(el("h2", {}, t("fw_done")), help(t(saved ? (job.restored ? "fw_restored" : "fw_running") : carry ? "fw_reconnect_restore" : "fw_reconnect")), !saved && el("div", { className: "row" }, btn(t("connect"), () => connect(null), { className: "main" })))
-    : job?.phase === "failed" ? card(el("h2", {}, t("fw_failed")), help(LANGS.en[job.why] ? t(job.why) : job.why, "warn"), help(t(job.erased ? "fw_failed_erased" : "fw_failed_safe"))) : null;
-  const why = demo ? "fw_need_real" : kb && !kb.link.live ? "fw_need_usb" : !usb ? "fw_need_connect" : dirty().length ? "fw_need_save" : "";
+    : job?.phase === "failed" ? card(el("h2", {}, t("fw_failed")), help(LANGS.en[job.why] ? t(job.why) : job.why, "warn"), help(t(job.restarted ? "fw_failed_restarted" : job.erased ? "fw_failed_erased" : "fw_failed_safe"))) : null;
+  const why = demo ? "fw_need_real" : !open ? "fw_need_connect" : dirty().length ? "fw_need_save" : "";
   const main = card(el("h2", {}, t("nav_fw")),
     el("div", { className: "stats" }, line("fw_now", info?.fw ? `${info.version} · ${t("fw_" + info.fw)}` : "–"), line("fw_latest", latest ? t("fw_name", { base: latest.base, n: latest.revision }) : latestError ? "–" : "…")),
     latestError && el("div", { className: "row" }, help(t(latestError), "warn"), btn(t("retry"), () => { latestError = ""; render(); })),
     why && help(t(why), "warn"), info?.fw === "new" && help(t("fw_up_to_date")),
-    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => install(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), () => connect(null), { disabled: busy || !navigator.hid })),
+    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), () => connect(null), { disabled: busy || !navigator.hid }), !saved && btn(t("connect_bt"), connectBluetooth, { disabled: busy || !B.supported() })),
     help(t("fw_keeps")), help(t("fw_risk"), "warn"));
-  const own = card(el("h2", {}, t("fw_own")), help(t("fw_own_help")), el("div", { className: "row" }, btn(t("fw_choose"), () => file.click()), file, chosen && btn(t("fw_write_file", { name: chosen.name }), () => install(chosen.image), { disabled: wait })));
+  const own = card(el("h2", {}, t("fw_own")), help(t("fw_own_help")), el("div", { className: "row" }, btn(t("fw_choose"), () => file.click()), file, chosen && btn(t("fw_write_file", { name: chosen.name }), () => A.fits(chosen.image) ? update(chosen.image) : install(chosen.image), { disabled: wait || (!usb && !A.fits(chosen.image)) })), chosen && !usb && !A.fits(chosen.image) && help(t("fw_need_usb"), "warn"));
   const stuck = card(el("h2", {}, t("fw_stuck")), help(t("fw_stuck_help")), el("div", { className: "row" },
     btn(t("fw_rescue"), async () => { const image = chosen?.image || latest.image, d = await pickBoot(); if (d) { if (kb) await kb.close().catch(() => {}); saved = draft = info = kb = null; busy = true; job = { image, phase: "prepare" }; write(d); } }, { disabled: busy || !navigator.hid || !(chosen || latest) }),
+    btn(t("fw_cable"), () => install(chosen?.image || latest.image), { disabled: wait || !usb || !(chosen || latest) }),
     btn(t("fw_leave"), async () => { const d = await pickBoot(); if (d) { await F.run(d); status("fw_left"); } }, { disabled: busy || !navigator.hid })));
   const erased = job?.phase === "failed" && job.erased;                  // then the way out comes first
   return [result, erased && stuck, main, card(el("h2", {}, t("fw_what")), el("ul", {}, ...t("fw_fixes").split("|").map((x) => el("li", {}, x)))), own, !erased && stuck, !saved && card(el("a", { href: "#/keys" }, t("fw_back")))].filter(Boolean);
@@ -652,7 +677,7 @@ function panel() {
 }
 function bar() {
   $("savebar").hidden = !dirty().length && !future.length; $("save").disabled = busy || !dirty().length; $("discard").disabled = busy || !dirty().length;
-  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("connect").disabled = $("connect2").disabled = busy || !navigator.hid;
+  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("connect").disabled = $("connect2").disabled = busy || !navigator.hid; $("connectbt").disabled = busy || !B.supported();
 }
 function render() {
   document.documentElement.lang = lang;
@@ -672,7 +697,7 @@ function render() {
 
 $("lang").append(...Object.entries(LANGS).map(([k, v]) => el("option", { value: k }, v._name))); $("lang").value = lang;
 $("lang").onchange = () => { lang = $("lang").value; store.set("lang", lang); render(); say[0] ? status(...say) : saved && ready(); };
-$("connect").onclick = () => connect(kb?.device.opened ? kb.device : null); $("connect2").onclick = () => connect(null); $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
+$("connect").onclick = () => connect(kb?.device.opened ? kb.device : null); $("connect2").onclick = () => connect(null); $("connectbt").onclick = connectBluetooth; $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
 $("save").onclick = save; $("undo").onclick = () => step(past, future); $("redo").onclick = () => step(future, past);
 $("discard").onclick = () => edit("", () => { draft = copy(saved); });
 addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && saved && e.target.type !== "search") { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); } });
