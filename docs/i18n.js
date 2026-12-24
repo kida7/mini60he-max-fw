@@ -1,7 +1,7 @@
 // One object per language. tests/site.test.mjs checks that all have the same keys.
 export const LANGS = {
   vi: { _name: "Tiếng Việt",
-    connect: "Kết nối", reload: "Đọc lại", demo: "Xem thử không cần bàn phím", demo_on: "Đang xem thử",
+    disconnect: "Ngắt kết nối", off_demo: "Thoát xem thử", leave: "Thay đổi chưa lưu sẽ mất. Ngắt kết nối?", not_connected: "Chưa kết nối", connect: "Kết nối", reload: "Đọc lại", demo: "Xem thử không cần bàn phím", demo_on: "Đang xem thử",
     welcome: "Kết nối MINI60HE MAX", intro: "Cắm dây USB hoặc dongle 2.4G rồi bấm Kết nối, hoặc dùng Bluetooth. Đóng trang cài đặt của hãng trước. Cần Chrome hoặc Edge trên máy tính.",
     idle: "Chưa kết nối", reading: "Đang đọc cài đặt…", writing: "Đang lưu…", saved: "Đã lưu và đọc lại đúng", unsupported: "Trình duyệt này không hỗ trợ. Hãy dùng Chrome hoặc Edge trên máy tính.",
     unplugged: "Mất kết nối, đang chờ cắm lại. Thay đổi chưa lưu vẫn còn.", save_failed: "Chưa lưu xong: {why} Thay đổi vẫn còn, bấm Đọc lại rồi lưu tiếp.",
@@ -40,7 +40,7 @@ export const LANGS = {
     media_e9: "Tăng âm", media_ea: "Giảm âm", media_e2: "Tắt tiếng", media_cd: "Phát / dừng", media_b5: "Bài sau", media_b6: "Bài trước", media_b7: "Dừng hẳn", media_223: "Trang chủ", media_18a: "Email", media_192: "Máy tính", media_194: "Thư mục máy",
     func_1: "Khôi phục gốc", func_2: "Bluetooth 1", func_3: "Bluetooth 2", func_4: "Bluetooth 3", func_5: "2.4G", func_6: "Khóa hàng F", func_7: "Xem pin", func_8: "Windows", func_9: "Mac", func_10: "Android", func_11: "Đổi hiệu ứng đèn", func_12: "Đổi màu đèn", func_15: "Đèn nhanh hơn", func_16: "Đèn chậm hơn", func_17: "Bật/tắt đèn", func_22: "Khóa phím Win" },
   en: { _name: "English",
-    connect: "Connect", reload: "Read again", demo: "Try it without a keyboard", demo_on: "Demo",
+    disconnect: "Disconnect", off_demo: "Leave the demo", leave: "Unsaved changes will be lost. Disconnect?", not_connected: "Not connected", connect: "Connect", reload: "Read again", demo: "Try it without a keyboard", demo_on: "Demo",
     welcome: "Connect your MINI60HE MAX", intro: "Plug in the USB cable or the 2.4G dongle and press Connect, or use Bluetooth. Close the vendor's settings page first. You need Chrome or Edge on a computer.",
     idle: "Not connected", reading: "Reading settings…", writing: "Saving…", saved: "Saved and verified", unsupported: "This browser is not supported. Use Chrome or Edge on a computer.",
     unplugged: "Connection lost, waiting for the keyboard. Unsaved changes are kept.", save_failed: "Not fully saved: {why} Your changes are kept. Press Read again, then save.",
@@ -79,7 +79,7 @@ export const LANGS = {
     media_e9: "Volume up", media_ea: "Volume down", media_e2: "Mute", media_cd: "Play / pause", media_b5: "Next track", media_b6: "Previous track", media_b7: "Stop", media_223: "Browser home", media_18a: "Email", media_192: "Calculator", media_194: "This PC",
     func_1: "Factory reset", func_2: "Bluetooth 1", func_3: "Bluetooth 2", func_4: "Bluetooth 3", func_5: "2.4G", func_6: "F-row lock", func_7: "Show battery", func_8: "Windows", func_9: "Mac", func_10: "Android", func_11: "Next light effect", func_12: "Next light colour", func_15: "Light faster", func_16: "Light slower", func_17: "Light on/off", func_22: "Win key lock" },
   zh: { _name: "简体中文",
-    connect: "连接", reload: "重新读取", demo: "没有键盘也可试用", demo_on: "演示",
+    disconnect: "断开连接", off_demo: "退出演示", leave: "未保存的更改将丢失。要断开连接吗？", not_connected: "未连接", connect: "连接", reload: "重新读取", demo: "没有键盘也可试用", demo_on: "演示",
     welcome: "连接 MINI60HE MAX", intro: "插入 USB 线或 2.4G 接收器后点击“连接”，或使用蓝牙。请先关闭厂商的设置页面。需要使用电脑版 Chrome 或 Edge。",
     idle: "未连接", reading: "正在读取设置…", writing: "正在保存…", saved: "已保存并校验", unsupported: "不支持此浏览器。请使用电脑版 Chrome 或 Edge。",
     unplugged: "连接已断开，正在等待键盘。未保存的更改仍保留。", save_failed: "未全部保存：{why}更改仍保留，请重新读取后再保存。",

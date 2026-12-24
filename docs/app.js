@@ -1,7 +1,8 @@
 import * as P from "./protocol.js";
 import { LANGS, pickLang, translate } from "./i18n.js";
-import { load as loadEffects, Player, paint as paintPicture, seen } from "./effects.js";
+import { load as loadEffects, Player, paint as paintPicture, glow } from "./effects.js";
 import { parse, format } from "./route.js";
+import { W, place as spot, put } from "./photo.js";
 import * as F from "./flash.js";
 import * as A from "./air.js";
 import * as B from "./bluetooth.js";
@@ -23,7 +24,7 @@ let live = false, drawGauge = null;                       // live: a slider is m
 let say = ["idle"];
 
 const log = (key, vars) => { $("log").textContent = `${new Date().toLocaleTimeString(lang)}  ${t(key, vars)}\n` + $("log").textContent.slice(0, 8000); };
-const status = (key, vars) => { say = [key, vars]; $("status").textContent = key ? t(key, typeof vars === "function" ? vars() : vars) : ""; };
+const status = (key, vars) => { say = [key, vars]; $("status").textContent = key ? t(key, typeof vars === "function" ? vars() : vars) : ""; $("status").hidden = !key || ["idle", "not_connected"].includes(key); };   // the photo already says "not connected"
 const copy = (b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.slice()]));
 const same = (n) => ({ fn: P.sameFn, base: P.sameBase }[n] || P.equal)(saved[n], draft[n]);
 const dirty = () => (saved ? P.EDITABLE.filter((n) => !same(n)) : []);
@@ -60,7 +61,7 @@ addEventListener("hashchange", route);
 // ---- connection --------------------------------------------------------------
 async function connect(device) {
   if (busy) return;
-  busy = true; bar();
+  busy = true; off = false; bar();
   try {
     if (!device) { device = (await navigator.hid.requestDevice({ filters: P.FILTERS })).find(P.linkFor); if (!device) return; }
     if (kb) await kb.close().catch(() => {});
@@ -76,6 +77,16 @@ async function connect(device) {
   finally { busy = false; bar(); syncStream(); }
   if (page === "fw") render();                                            // its buttons were drawn while busy
   if (saved && !demo && kb?.device.opened) await putBack();
+}
+/** Lets the keyboard go; the page then waits for the user instead of connecting by itself. */
+let off = false, shown = false;
+async function disconnect() {
+  if (busy || flashing()) return;
+  if (demo) { location.hash = format({ ...parse(location.hash), demo: false }); return; }
+  if (dirty().length && !confirm(t("leave"))) return;
+  const was = kb; off = true; busy = true; bar();
+  try { if (streaming) await was.stream(false); } catch { /* it is leaving anyway */ }
+  await was?.close().catch(() => {}); streaming = null; kb = null; saved = draft = info = null; past = []; future = []; busy = false; status("not_connected"); render();
 }
 async function load(n) { if (n !== "light") return kb.read(n); const { data, sure } = await kb.readLight(); colorSure = sure; return data; }
 /** Settings can change without this page: with the keyboard's own keys, or from another program. Reads again, unless there are unsaved changes. */
@@ -93,7 +104,7 @@ async function sync(names) {
 }
 addEventListener("focus", () => sync(P.EDITABLE));
 setInterval(() => page === "led" && !kb?.link.gap && sync(["light"]), 3000);
-const ready = () => { status("", null); $("status").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: info.version }) + (demo ? "" : ` (${t("fw_" + info.fw)})`)].join(" · "); battery(); };
+const ready = () => { status("", null); $("link").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: info.version }) + (demo ? "" : ` (${t("fw_" + info.fw)})`)].join(" · "); battery(); };
 const hint = (key) => { status(key); setTimeout(() => say[0] === key && ready(), 4000); };
 function startDemo() {
   demo = true; info = { version: "1.53", battery: 64, charging: false };
@@ -149,7 +160,6 @@ const btn = (text, onclick, props = {}) => el("button", { type: "button", onclic
 const toggleBtn = (text, on, onclick, cls = "chip") => { const b = btn(text, onclick, { className: cls }); b.setAttribute("aria-pressed", on); return b; };
 const sw = (text, help, on, change) => el("label", { className: "sw" }, el("input", { type: "checkbox", checked: on, onchange: (e) => change(e.target.checked) }), el("span", {}, text, help && el("span", { className: "help" }, help)));
 const field = (text, input) => el("label", { className: "f" }, text, input);
-const select = (list, value, change) => { const s = el("select", { onchange: () => change(+s.value) }, ...list.map(([v, x]) => el("option", { value: v }, x))); s.value = value; return s; };
 const help = (text, cls = "") => el("p", { className: "help " + cls }, text);
 function slider(text, value, min, max, change, ends, g = "", by = 1) {
   const r = el("input", { type: "range", min, max, step: by, value }), n = el("input", { type: "number", min: min / 100, max: max / 100, step: by / 100, value: mm(value) });
@@ -195,27 +205,27 @@ const isRt = () => page === "rt", isLive = () => page === "live", isLed = () => 
 const changed = (id) => isLive() ? false : isLed() ? P.getLight(draft.light).mode === P.CUSTOM && P.toHex(P.getColor(saved.colors, id)) !== P.toHex(P.getColor(draft.colors, id)) : isRt() ? !P.equal(saved.rt.slice(id * 8, id * 8 + 8), draft.rt.slice(id * 8, id * 8 + 8))
   : (() => { const l = mapLayer(), a = P.effective(l, saved[l], id), b = P.effective(l, draft[l], id); return a.some((v, i) => v !== b[i]); })();
 function drawBoard() {
-  $("board").hidden = !["keys", "adv", "rt", "live", "led"].includes(page); if ($("board").hidden) return;
-  const l = mapLayer();
+  const active = ["keys", "adv", "rt", "live", "led"].includes(page); $("board").inert = !active; $("stage").classList.toggle("stick", active);
+  const l = page === "keys" ? layer : "base";
   $("board").replaceChildren(...P.KEYS.map((k) => {
     let kids, cls = "key", title = k.label, e = null;
-    if (isLed()) { cls += " led"; kids = [el("b", {}, k.label)]; }
+    if (isLed()) { cls += " led"; kids = [el("b", { className: k.label.length > (k.w < 1.25 ? 4 : 6) && k.w < 1.5 ? "long" : "" }, k.label)]; }
     else if (isRt() || isLive()) {
       const r = P.getRt(draft.rt, k.id); if (r.press) cls += " rt";
       kids = [el("i", { className: "fill" }), el("b", {}, k.label), el("small", {}, isLive() ? "" : mm(r.act) + (r.press ? " RT" : ""))];
     } else {
       e = P.effective(l, draft[l], k.id); const custom = !P.isDefault(l, k.id, e), text = P.isNothing(e) ? "–" : P.describe(e, t).replace("Bluetooth", "BT"), plain = l === "base" && !custom;
       if (custom) cls += " custom"; title = `${k.label}: ${P.describe(e, t)}`;
-      kids = [el("small", {}, plain ? "" : k.label), el("b", { className: !plain && text.length > 4 ? "long" : "" }, plain ? k.label : text)];   // big: what the key does now
+      kids = [el("small", {}, plain ? "" : k.label), el("b", { className: (plain ? k.label.length : text.length) > (k.w < 1.25 ? 4 : k.w < 1.5 ? 6 : 8) ? "long" : "" }, plain ? k.label : text)];   // big: what the key does now
     }
     if (changed(k.id)) cls += " changed";
     const b = el("button", { type: "button", className: cls, title }, ...kids);
-    b.dataset.key = k.id; b.style.gridColumn = `${k.x * 4 + 1} / span ${k.w * 4}`; b.style.gridRow = k.y + 1; b.setAttribute("aria-pressed", picked.has(k.id));
+    b.dataset.key = k.id; put(b, k); b.setAttribute("aria-pressed", picked.has(k.id));
     if (e) source(b, { id: k.id, e, usage: k.usage, text: page === "adv" ? k.label : P.describe(e, t) });
     if (page === "keys") target(b, (w) => dropOnKey(k.id, w), (w) => w.id !== k.id);
     return b;
   }));
-  $("board").classList.toggle("lit", isLed()); if (isLed()) lightUp(performance.now());
+  $("kb").classList.toggle("lit", isLed()); if (isLed()) lightUp(performance.now());
 }
 let paint = null, from = null;                                        // true = selecting, false = clearing, while dragging
 const keyAt = (e, x = e.clientX, y = e.clientY) => { const n = document.elementFromPoint(x, y)?.closest("[data-key]"); return n ? +n.dataset.key : null; };
@@ -449,7 +459,7 @@ function drawLive(p, now) {
   trace = trace.filter((x) => x === p || now - x.end < WINDOW);
   const act = P.getRt(draft.rt, p.id).act, w = chart.clientWidth, h = chart.clientHeight, x = (at) => 34 + (w - 34) * (1 - (now - at) / WINDOW), y = (v) => 10 + (h - 20) * Math.min(1, v / TRAVEL);
   $("livekey").textContent = P.keyById.get(p.id).label; $("livenow").textContent = mm(p.depth) + " mm"; $("livepeak").textContent = mm(p.peak) + " mm";
-  $("liveact").style.top = act / TRAVEL * 100 + "%"; $("liveact").firstChild.textContent = mm(act);
+  $("liveact").style.display = ""; $("liveact").style.top = act / TRAVEL * 100 + "%"; $("liveact").firstChild.textContent = mm(act);
   const line = trace.flatMap((q) => q.points.filter(([at]) => now - at < WINDOW).map(([at, v]) => `${x(at).toFixed(1)},${y(v).toFixed(1)}`)); if (p.end) line.push(`${w},${y(0)}`);
   chart.setAttribute("viewBox", `0 0 ${w} ${h}`);
   chart.replaceChildren(...[0, 1, 2, 3].flatMap((v) => [svg("line", { x1: 34, x2: w, y1: y(v * 100), y2: y(v * 100), class: "grid" }), svg("text", { x: 0, y: y(v * 100) + 4 }, v + " mm")]),
@@ -465,7 +475,7 @@ function livePage() {
   setTimeout(drawRecent);
   return [el("section", { className: "card" }, el("h2", { id: "livekey" }, t("live_press")), help(t(demo ? "live_demo" : "live_help")),
       el("div", { className: "stats" }, stat("live_now", "livenow"), stat("live_deep", "livepeak")),
-      el("div", {}, el("div", { className: "gauge big still" }, el("i", { className: "depth" }), ...[1, 2, 3].map((x) => el("i", { className: "tick", style: `top:${x * 100 / TRAVEL * 100}%` }, x + " mm")), el("div", { id: "liveact", className: "handle act", style: "top:200%" }, el("span", {}, ""))))),
+      el("div", {}, el("div", { className: "gauge big still" }, el("i", { className: "depth" }), ...[1, 2, 3].map((x) => el("i", { className: "tick", style: `top:${x * 100 / TRAVEL * 100}%` }, x + " mm")), el("div", { id: "liveact", className: "handle act", style: "display:none" }, el("span", {}, ""))))),
     el("section", { className: "card" }, el("h2", {}, t("live_chart")), svg("svg", { id: "chart", role: "img", "aria-label": t("live_chart") }), el("h3", {}, t("live_recent")),
       el("table", {}, el("thead", {}, el("tr", {}, ...["slot_key", "live_deep", "live_time"].map((k) => el("th", {}, t(k))))), el("tbody", { id: "recent" })))];
 }
@@ -480,18 +490,16 @@ const painting = () => isLed() && P.getLight(draft.light).mode === P.CUSTOM, SWA
 const still = matchMedia("(prefers-reduced-motion: reduce)"), players = new Map(), playerOf = (key) => players.get(key) || players.set(key, new Player()).get(key);
 let pictures = [], painted = 0, moving = 0;                             // pictures: [canvas, light to show]
 function picture(id, light, width = 176) { const c = el("canvas", { width, height: Math.round(width / 3) }); c.setAttribute("aria-hidden", "true"); pictures.push([c, light, playerOf(id)]); return c; }
-/** The big keyboard: the chosen effect with its colour, brightness, speed and direction. */
+const HERO = { mode: 11, rgb: [255, 255, 255], multi: true, bright: 5, speed: 3, dir: 0 };
+/** The photo: the chosen effect with its colour, brightness, speed and direction. */
 function lightUp(now) {
   const l = P.getLight(draft.light), dim = (P.BRIGHT.find(([v]) => v === l.bright)?.[1] ?? 100) / 100, c = playerOf("board").at(still.matches ? 0 : now, l, draft.colors);
-  P.KEYS.forEach((k, i) => {
-    const n = $("board").children[i], [r, g, b] = seen(c[i], l.mode === P.CUSTOM ? 1 : dim); if (!n) return;
-    n.style.background = `rgb(${r},${g},${b})`; n.style.color = r * .3 + g * .59 + b * .11 > 140 ? "#10151b" : "#f2f5f8";
-  });
+  glow($("glow"), c, l.mode === P.CUSTOM ? 1 : dim, spot, W);
 }
 function animate(now) {
-  moving = 0; if (document.hidden || (saved ? !isLed() : !pictures.length)) return;
+  moving = 0; if (document.hidden || (saved && !isLed())) return;
   if (now - painted > 45) {                                             // about 20 pictures a second
-    painted = now; if (saved) lightUp(now);
+    painted = now; if (saved) lightUp(now); else glow($("glow"), playerOf("hero").at(still.matches ? 0 : now, HERO), 1, spot, W);
     for (const [c, l, player] of pictures) if (c.isConnected) { const box = c.getBoundingClientRect(); if (box.bottom > 0 && box.top < innerHeight) paintPicture(c, player.at(still.matches ? 0 : now, l, draft?.colors)); }
   }
   moving = requestAnimationFrame(animate);
@@ -541,7 +549,7 @@ function devicePage() {
       store.set("battery-notice", on && "Notification" in window && Notification.permission === "granted" ? "1" : "0"); render();
     }), blocked && help(t("batt_denied"), "warn"), el("div", { className: "row" }, notice && btn(t("batt_test"), () => notify(info.battery)), installer && btn(t("batt_install"), async () => { const i = installer; installer = null; await i.prompt(); render(); })),
       el("h3", {}, t("batt_light")), help(t("batt_light_help"))),
-    el("section", { className: "card" }, el("h2", {}, t("perf")), field(t("rate"), select(P.RATES.map((r, i) => [i, r + " Hz"]), g[G.rate], set(G.rate))),
+    el("section", { className: "card" }, el("h2", {}, t("perf")), el("h3", {}, t("rate")), el("div", { className: "row" }, ...P.RATES.map((r, i) => toggleBtn(r + " Hz", g[G.rate] === i, () => set(G.rate)(i)))),
       sw(t("stability"), t("stability_help"), !!g[G.stability], set(G.stability)), sw(t("autocal"), t("autocal_help"), !!g[G.autocal], set(G.autocal)), sw(t("nkro"), null, !!g[G.nkro], set(G.nkro)),
       slider(t("dead_top"), g[G.top], 0, 100, set(G.top)), slider(t("dead_bottom"), g[G.bottom], 0, 100, set(G.bottom)))];
 }
@@ -677,17 +685,20 @@ function panel() {
 }
 function bar() {
   $("savebar").hidden = !dirty().length && !future.length; $("save").disabled = busy || !dirty().length; $("discard").disabled = busy || !dirty().length;
-  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("connect").disabled = $("connect2").disabled = busy || !navigator.hid; $("connectbt").disabled = busy || !B.supported();
+  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("off").disabled = busy; $("connect").disabled = $("connect2").disabled = busy || !navigator.hid; $("connectbt").disabled = busy || !B.supported();
 }
 function render() {
   document.documentElement.lang = lang;
   for (const n of document.querySelectorAll("[data-t]")) n.textContent = t(n.dataset.t);
-  $("connect").textContent = t(saved && !demo ? "reload" : "connect"); $("connect").hidden = !saved; $("undo").textContent = t("undo"); $("redo").textContent = t("redo"); $("lang").setAttribute("aria-label", t("language"));
+  $("connect").textContent = t(saved && !demo ? "reload" : "connect"); $("connect").hidden = !saved || demo; $("undo").textContent = t("undo"); $("redo").textContent = t("redo"); $("lang").setAttribute("aria-label", t("language"));
   const alone = !saved && page === "fw";                                // the firmware page also works without a keyboard to read
   document.title = saved || alone ? `${t("nav_" + page)} – MINI60HE MAX` : "MINI60HE MAX";
-  if (!saved && !alone) { if (!$("hero").firstChild) { pictures = []; $("hero").append(picture("hero", { mode: 11, rgb: [255, 255, 255], multi: true, bright: 5, speed: 3, dir: 0 }, 900)); } move(); } else $("hero").replaceChildren();
+  if (!saved) { pictures = []; $("board").replaceChildren(); $("stage").classList.remove("stick"); $("kb").classList.add("lit"); move(); }
+  $("model").textContent = saved ? "MINI60HE MAX" : t("not_connected"); if (!saved) $("link").textContent = ""; $("off").hidden = !saved; $("off").textContent = t(demo ? "off_demo" : "disconnect");
+  if (!!saved !== shown) { shown = !!saved; if (shown) { $("stage").classList.add("fresh"); setTimeout(() => $("stage").classList.remove("fresh"), 700); } }
   $("welcome").hidden = !!saved || alone; $("app").hidden = !saved && !alone; battery();
-  if (alone) { $("nav").replaceChildren(); $("top").hidden = $("board").hidden = true; panel(); }
+  if (alone) { $("nav").replaceChildren(); $("top").hidden = true; panel(); }
+  else if (!saved) $("nav").replaceChildren();
   if (saved) {
     $("nav").replaceChildren(...["keys", "adv", "rt", "live", "led", "device", "backup", "fw"].map((p) => { const a = el("a", { href: address({ page: p, layer: "base" }) }, t("nav_" + p), p === "fw" && !demo && info.fw !== "new" && el("span", { className: "tag" }, t("fw_tag"))); if (p === page) a.setAttribute("aria-current", "page"); return a; }));
     const key = document.activeElement?.dataset?.key; top(); drawBoard(); panel(); if (key) $("board").querySelector(`[data-key="${key}"]`)?.focus();
@@ -695,8 +706,8 @@ function render() {
   bar(); syncStream();
 }
 
-$("lang").append(...Object.entries(LANGS).map(([k, v]) => el("option", { value: k }, v._name))); $("lang").value = lang;
-$("lang").onchange = () => { lang = $("lang").value; store.set("lang", lang); render(); say[0] ? status(...say) : saved && ready(); };
+const langs = () => $("lang").replaceChildren(...Object.entries(LANGS).map(([k, v]) => toggleBtn({ vi: "VI", en: "EN", zh: "中文" }[k], k === lang, () => { lang = k; store.set("lang", lang); langs(); render(); say[0] ? status(...say) : 0; if (saved && !say[0]) ready(); }, ""))); langs();
+$("off").onclick = disconnect;
 $("connect").onclick = () => connect(kb?.device.opened ? kb.device : null); $("connect2").onclick = () => connect(null); $("connectbt").onclick = connectBluetooth; $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
 $("save").onclick = save; $("undo").onclick = () => step(past, future); $("redo").onclick = () => step(future, past);
 $("discard").onclick = () => edit("", () => { draft = copy(saved); });
@@ -705,10 +716,10 @@ addEventListener("beforeunload", (e) => { if (flashing() || (!demo && dirty().le
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installer = e; if (page === "device" && saved) render(); });
 
 /** Connects a keyboard the user allowed before, if one is plugged in. */
-function known() { navigator.hid?.getDevices().then((l) => { const d = l.find(P.linkFor); if (d && !demo) connect(d); }); }
+function known() { navigator.hid?.getDevices().then((l) => { const d = l.find(P.linkFor); if (d && !demo && !off) connect(d); }); }
 status(navigator.hid ? "idle" : "unsupported"); loadEffects().catch(() => { /* the pictures stay still, everything else works */ }); route();
 if (navigator.hid) {
   navigator.hid.addEventListener("disconnect", (e) => { if (kb?.device === e.device && !flashing()) status("unplugged"); });
-  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !kb?.device.opened) connect(e.device); });
+  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !off && !kb?.device.opened) connect(e.device); });
   known();
 }

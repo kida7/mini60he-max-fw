@@ -18,4 +18,6 @@ Nạp firmware có thể làm hỏng bàn phím, bạn tự chịu rủi ro. M�
 
 Tệp trong `docs/firmware` là firmware V1.53 của hãng đã sửa. Bản quyền phần gốc thuộc về hãng.
 
+Phông chữ: Be Vietnam Pro và Saira (giấy phép OFL, xem `docs/font/`). Ảnh bàn phím lấy từ [Zestro Gaming](https://zestrogaming.com/wp-content/uploads/2026/12/aula-mini60-he-max-01.jpg), bản quyền thuộc về chủ ảnh.
+
 Lỗi và góp ý: xem mục Issues.
