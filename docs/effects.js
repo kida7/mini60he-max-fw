@@ -47,6 +47,11 @@ export class Player {
 /** The light of an LED as the eye sees it next to a screen: weak light still shows. */
 export const seen = (rgb, dim = 1) => rgb.map((v) => Math.round(30 + 225 * (v / 255 * dim) ** .6));
 export const WIDTH = 15, ROWS = 5;
+/** The same light on the photo of the keyboard; place gives each key's rectangle in a picture `width` wide. */
+export function glow(canvas, colors, dim, place, width) {
+  const g = canvas.getContext("2d"), s = canvas.width / width; g.clearRect(0, 0, canvas.width, canvas.height);
+  KEYS.forEach((k, i) => { g.fillStyle = `rgb(${colors[i].map((v) => Math.round(255 * (v / 255 * dim) ** .6))})`; g.fillRect(...place(k).map((v) => v * s)); });
+}
 export function paint(canvas, colors, dim = 1) {
   const g = canvas.getContext("2d"), u = canvas.width / WIDTH, gap = Math.max(1, u * .1);
   g.clearRect(0, 0, canvas.width, canvas.height);
