@@ -4,7 +4,7 @@ export const PORT = { vendorId: 0x0c45, productId: 0x80a1, usagePage: 0xff67, us
 export const LINKS = [
   { name: "USB", vendorId: 0x0c45, productId: 0x80a1, usagePage: 0xff68, usage: 0x61, report: 64, gap: 0, timeout: 600, live: true },
   { name: "2.4G", vendorId: 0x0c45, productId: 0xfefc, usagePage: 0xff80, usage: 0x01, report: 32, gap: 28, timeout: 900 },
-  { name: "Bluetooth", vendorId: 0x0c45, productId: 0xfefe, usagePage: 0xffe0, usage: 0xffe4, report: 32, gap: 10, timeout: 1500 },   // docs/bluetooth.js
+  { name: "Bluetooth", vendorId: 0x0c45, productId: 0xfefe, usagePage: 0xffe0, usage: 0xffe4, report: 32, gap: 0, timeout: 60000, tries: 1 },   // docs/bluetooth.js; the program there repeats by itself
 ];
 export const FILTERS = [...LINKS.filter((l) => l.name !== "Bluetooth"), PORT].map(({ vendorId, productId, usagePage, usage }) => ({ vendorId, productId, usagePage, usage }));
 export const BLOCKS = {
@@ -30,7 +30,7 @@ export function linkFor(device) {
 
 export class Keyboard {
   constructor(device, { log = () => {}, tries = 5 } = {}) {
-    this.device = device; this.link = linkFor(device); this.log = log; this.tries = tries;
+    this.device = device; this.link = linkFor(device); this.log = log; this.tries = this.link?.tries ?? tries;
     if (!this.link) throw new KbError("err_device");
     this.waiting = null; this.queue = Promise.resolve(); this.last = 0; this.retries = 0;
     this.onReport = (e) => this.#receive(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength));
@@ -171,7 +171,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 4;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 5;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],

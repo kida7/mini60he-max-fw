@@ -1,23 +1,30 @@
-// The keyboard over Bluetooth. Windows and the browser keep a Bluetooth keyboard's HID reports to themselves, so this uses the keyboard's own
-// GATT service instead, FFE0/FFE4, which carries the same 32-byte messages as the 2.4G link. It looks like a WebHID device to protocol.js.
-// (Service FEE0 is the update channel of the radio chip itself. Never touch it.)
-const SERVICE = 0xffe0, PIPE = 0xffe4;
-export const supported = () => !!globalThis.navigator?.bluetooth;
+// The keyboard over Bluetooth, reached through a small program on this computer (m60-bluetooth.cmd installs it): the radio chip passes no settings on in
+// this mode, so they travel in the lock LEDs and in consumer usages, which a browser cannot do. The way comes from kida7/xinmeng-m87-pro-v2; the
+// keyboard's side is tools/patch_bluetooth.py, patch 5 and later. It looks like a WebHID device to protocol.js. No DOM is needed to load this.
+import { KbError } from "./protocol.js";
+const BASE = "http://127.0.0.1:18088/", SCHEME = "m60-bluetooth:start";
+/** The program is made for Windows. */
+export const supported = () => /Windows/.test(globalThis.navigator?.userAgent ?? "");
+const get = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "no-store", signal: AbortSignal.timeout(ms) }).then((r) => r.ok, () => false);
+/** Waits for the program. One attempt may take long: Chrome could be asking for permission. */
+export async function arrives(ms, { each = 3000, pause = 300, stop = () => false, fetcher } = {}) {
+  for (const end = Date.now() + ms; Date.now() < end && !stop();) { if (await running(each, fetcher)) return true; await sleep(pause); }
+  return false;
+}
+/** Asks the browser to start the program. Nothing happens if it is not installed, and the page is not told. A frame, so the page itself does not navigate. */
+export function launch() { const f = document.createElement("iframe"); f.hidden = true; f.src = SCHEME; document.body.append(f); setTimeout(() => f.remove(), 30000); }
 
 export class BluetoothKeyboard extends EventTarget {
-  vendorId = 0x0c45; productId = 0xfefe; collections = [{ usagePage: SERVICE, usage: PIPE }]; pipe = null;
-  constructor(device) {
-    super(); this.device = device;
-    device.addEventListener("gattserverdisconnected", () => { this.pipe = null; this.dispatchEvent(new Event("disconnect")); });
-    this.receive = (e) => { const data = e.target.value; if (data) this.dispatchEvent(Object.assign(new Event("inputreport"), { data })); };
+  vendorId = 0x0c45; productId = 0xfefe; collections = [{ usagePage: 0xffe0, usage: 0xffe4 }]; opened = false;
+  constructor(fetcher = get) { super(); this.fetcher = fetcher; }
+  async open() { this.opened = true; }
+  async close() { this.opened = false; }
+  async sendReport(_, data) {
+    let r, text; const body = [...data].map((v) => v.toString(16).padStart(2, "0")).join("");
+    try { r = await this.fetcher(BASE + "ask", { method: "POST", body, cache: "no-store" }); text = await r.text(); } catch { throw new KbError("bt_helper"); }
+    if (!r.ok) throw new KbError({ none: "bt_none", old: "bt_old", silent: "bt_silent" }[text] ?? "err_lost");
+    const d = Uint8Array.from(text.match(/../g), (h) => parseInt(h, 16));
+    this.dispatchEvent(Object.assign(new Event("inputreport"), { data: new DataView(d.buffer) }));
   }
-  get opened() { return !!this.pipe && this.device.gatt.connected; }
-  async open() {
-    const pipe = await (await (await this.device.gatt.connect()).getPrimaryService(SERVICE)).getCharacteristic(PIPE);
-    await pipe.startNotifications(); pipe.addEventListener("characteristicvaluechanged", this.receive); this.pipe = pipe;
-  }
-  reopen() { return this.open(); }
-  async close() { this.pipe?.removeEventListener("characteristicvaluechanged", this.receive); this.pipe = null; this.device.gatt.disconnect(); }
-  sendReport(_, data) { return this.pipe.writeValueWithResponse(data); }
 }
-export async function request() { return new BluetoothKeyboard(await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "MINI60HE" }], optionalServices: [SERVICE] })); }
