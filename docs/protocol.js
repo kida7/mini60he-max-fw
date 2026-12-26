@@ -42,7 +42,7 @@ export class Keyboard {
   }
   async close() {
     this.device.removeEventListener("inputreport", this.onReport);
-    if (this.device.opened) await this.device.close();
+    const w = this.waiting; if (this.device.opened) await this.device.close(); w?.fail(new KbError("err_lost"));     // nobody listens for that answer any more
   }
   // Only a reply with the same command and address counts. FA notifications and late replies are ignored.
   #receive(d) {
@@ -63,7 +63,7 @@ export class Keyboard {
       if (wait > 0) await sleep(wait);
       let timer;
       const reply = new Promise((done, fail) => {
-        this.waiting = { cmd, addr, len, done };
+        this.waiting = { cmd, addr, len, done, fail };
         timer = setTimeout(() => fail(new KbError("err_silent")), timeout);
       });
       reply.catch(() => {});

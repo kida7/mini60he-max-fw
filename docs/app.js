@@ -59,21 +59,23 @@ function route() {
 addEventListener("hashchange", route);
 
 // ---- connection --------------------------------------------------------------
-async function connect(device) {
+/** moved: the same keyboard, which only went to another link a moment ago. Its settings are known, so they are not all read before going on. */
+async function connect(device, moved = false) {
   if (busy) return;
-  busy = true; off = false; bar();
+  busy = true; off = false; bar(); moved = moved && !!saved && !demo && (!lost || Date.now() - lostAt < 60000);
   try {
     if (kb) await kb.close().catch(() => {});
     kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; reading = true; bar(); await kb.open();
     status("reading");
     info = P.parseInfo(await kb.read("info")); info.fw = await kb.firmware(); info.revision = kb.revision;
-    const fresh = {}; for (const n of P.EDITABLE) fresh[n] = await load(n);
+    const fresh = {}; for (const n of P.EDITABLE) fresh[n] = moved ? saved[n] : await load(n);
     const pending = demo ? [] : dirty(), old = draft;             // keep edits made before a dropped link
     demo = false; saved = fresh; draft = copy(fresh); for (const n of pending) draft[n] = old[n];
-    past = []; future = []; lost = false; settle(); ready(); render();
+    if (!moved) { past = []; future = []; } lost = false; settle(); ready(); render();
     log("log_read", { link: kb.link.name, n: kb.retries });
   } catch (e) { if (saved && !demo) lost = true; status(e.code || "err_silent", e.vars); if (!e.code) $("status").textContent = e.message; }
   finally { busy = reading = false; bar(); syncStream(); }
+  if (moved && !lost) setTimeout(sync, 1500, P.EDITABLE);                  // in the background, not over 2.4G
   if (page === "fw") render();                                            // its buttons were drawn while busy
   if (saved && !demo && kb?.device.opened) await putBack();
 }
@@ -90,25 +92,51 @@ async function firstAnswering() {
 /** The program on this computer (docs/bluetooth.js): Bluetooth, and from version 4 on all three links. launch: start it if it does not run. Remembers only
  *  that this computer has it. */
 const hasProgram = () => store.get("bluetooth-program") === "1";
-let program = 0;                                                         // its version while it runs
+let program = 0, launches = 0;                                                         // its version while it runs
 async function throughProgram(launch) {
   if (!B.supported()) return { why: "" };
   program = await B.running(500); if (!program && launch) { B.launch(); status("bt_open"); if (await B.arrives(hasProgram() ? 12000 : 5000)) program = await B.running(1000); }
   if (!program) return { why: "bt_helper" };
   store.set("bluetooth-program", "1"); if (program < B.NEWEST) setUp(); else $("bthelp").hidden = true; status("looking");
-  if (program < B.NEWEST) try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
+  if (program < B.ALL) try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
   for (const end = Date.now() + 6000; Date.now() < end;) { const way = await find(["usb", "air", "bt"]); if (way) return { device: new B.BluetoothKeyboard(undefined, way) }; await new Promise((r) => setTimeout(r, 300)); }
   return { why: "bt_none" };
 }
-/** Goes to the link the keyboard is on as soon as it was switched or plugged in. Steady questions make the 2.4G link drop (the maker's page does the
+/** Goes to the link the keyboard is on as soon as it was switched or plugged in: the program tells (version 5). */
+let whereNow = null, listening = false, tryAt = 0, pause = 2000, lookedAt = 0;   // whereNow: what the program said last, null: nothing yet
+async function listen() {
+  if (listening) return; listening = true;
+  await B.listen((way) => { whereNow = way; tryAt = 0; pause = 2000; toPlace(); });
+  whereNow = null; program = await B.running(1000); listening = false;
+}
+const look = () => { if (whereNow && whereNow !== "air") { tryAt = 0; return; } if (Date.now() - lookedAt < 1500) return; lookedAt = Date.now(); whereNow = ""; B.look(); };
+async function toPlace() {
+  const on = wayNow(); if (whereNow === null || whereNow === on || busy || demo || off || flashing() || document.hidden) return;
+  if (!whereNow) { if (on) gone(); return; }
+  if (Date.now() < tryAt) return; tryAt = Date.now() + pause; pause = Math.min(2 * pause, 30000);
+  await connect(new B.BluetoothKeyboard(undefined, whereNow), true); if (lost && whereNow === "air") look();
+}
+/** The program ends 15 minutes after the last page, so the page starts it again: when it opens, or, if the browser refused that, with the next click. */
+async function wake() {
+  if (!hasProgram() || !B.supported() || program || demo || off || launches > 1 || flashing()) return;
+  launches++; if ((program = await B.running(500))) return;
+  B.launch(); if (await B.arrives(15000)) program = await B.running(1000);
+}
+let polled = 0;
+async function keepUp() {
+  if (program >= B.NEWEST) { listen(); return toPlace(); }
+  if (!program && hasProgram() && !document.hidden && !busy && Date.now() - polled > 5000) { polled = Date.now(); program = await B.running(500); }
+  return follow();
+}
+/** The same with version 4, which has to be asked. Steady questions make the 2.4G link drop (the maker's page does the
  *  same), so while the keyboard is on 2.4G only the other two links are asked, and while it is nowhere 2.4G is asked seldom, or when a key is pressed. */
 let following = false, nowhere = 0, due = 0, airDue = 0; const find = B.finder();
 const wayNow = () => saved && kb && !lost && !demo ? B.wayOf(kb.link) : "";
-const gone = () => { lost = true; streaming = null; airDue = 0; hurry = Date.now() + 12000; status("lost"); bar(); };
+let lostAt = 0; const gone = () => { lost = true; lostAt = Date.now(); streaming = null; airDue = 0; hurry = Date.now() + 12000; status("lost"); bar(); if (whereNow === "air") look(); };
 let hurry = 0;                                                           // just lost: probably on its way to another link
 async function follow(poke) {
   const now = Date.now(), on = wayNow();
-  if (following || program < B.NEWEST || busy || demo || off || flashing() || document.hidden || (poke !== true && now < due)) return;
+  if (following || program < B.ALL || busy || demo || off || flashing() || document.hidden || (poke !== true && now < due)) return;
   following = true; let way = null;
   try {
     if (on && on !== "air") way = await find([on]);
@@ -120,11 +148,12 @@ async function follow(poke) {
     if (!way && !on) program = await B.running(1000);
   } finally { following = false; due = Date.now() + (on && on !== "air" ? 800 : 2000); }
   if (busy || demo || off || flashing() || on !== wayNow()) return;
-  if (way && way !== on) return connect(new B.BluetoothKeyboard(undefined, way));
+  if (way && way !== on) return connect(new B.BluetoothKeyboard(undefined, way), true);
   nowhere = way || on === "air" ? 0 : nowhere + 1; if (on && nowhere > 1) gone();
 }
-for (const type of ["keydown", "focus"]) addEventListener(type, () => { if (!wayNow()) follow(true); });          // it may just have woken up
-setInterval(follow, 500); setInterval(() => { if (program && document.hidden) B.running(3000); }, 300000);      // it ends 15 minutes after the last question
+for (const type of ["keydown", "focus"]) addEventListener(type, () => { if (!wayNow()) program >= B.NEWEST ? look() : follow(true); });          // it may just have woken up
+for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { if (saved && !program && !busy) wake(); });
+setInterval(keepUp, 500); setInterval(() => { if (program && document.hidden) B.running(3000); }, 300000);      // it ends 15 minutes after the last question
 /** The one button: cable, dongle or Bluetooth, whichever the keyboard answers on. The browser only asks when it has to: for a cable or dongle it
  *  was never allowed to use. */
 const canConnect = !!navigator.hid || B.supported();
@@ -133,8 +162,8 @@ async function search(direct) {
   if (busy) return; if (lost && saved && !direct) return reconnect(); if (kb?.device.opened && !lost) return connect(kb.device);
   off = false; busy = true; bar(); status("looking"); let device, bt = {};
   try {
-    program = hasProgram() ? await B.running(300) : 0; const old = program && program < B.NEWEST;
-    if (hasProgram() && !old) { bt = await throughProgram(true); if (bt.device || program >= B.NEWEST) { device = bt.device; return; } }
+    program = hasProgram() ? await B.running(300) : 0; const old = program && program < B.ALL;
+    if (hasProgram() && !old) { bt = await throughProgram(true); if (bt.device || program >= B.ALL) { device = bt.device; return; } }
     const choose = async () => { try { return (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { return null; } };   // refused when the click is too long ago
     device = await allowed();
     if (!device && chooseFirst) device = await choose();
@@ -155,7 +184,7 @@ const isBluetooth = () => kb?.link.name === "Bluetooth";
 const alive = () => (isBluetooth() && kb.measures ? kb.travel() : kb.read("info", 2)).then(() => true, () => false);
 async function check() {
   const idle = () => !busy && !demo && !off && !!saved && !!kb && !flashing();
-  if (checking || !idle() || document.hidden || program >= B.NEWEST || wayNow() === "air" || (lost && Date.now() - lastLook < 15000)) return;
+  if (checking || !idle() || document.hidden || program >= B.ALL || wayNow() === "air" || (lost && Date.now() - lastLook < 15000)) return;
   checking = true; let device = null;
   try {
     if (!lost) {
@@ -164,7 +193,7 @@ async function check() {
       lost = true; streaming = null; status("lost"); bar(); if (B.supported()) setUp();
     }
     lastLook = Date.now(); device = await allowed();
-    if (!device && hasProgram() && lost && Date.now() - lastTry > 10000) { if ((program = await B.running(500)) && program < B.NEWEST) device = await answers(new B.BluetoothKeyboard()).catch(() => null); lastTry = Date.now(); }
+    if (!device && hasProgram() && lost && Date.now() - lastTry > 10000) { if ((program = await B.running(500)) && program < B.ALL) device = await answers(new B.BluetoothKeyboard()).catch(() => null); lastTry = Date.now(); }
   } finally { checking = false; }
   if (device && lost && idle()) await connect(device);
 }
@@ -172,7 +201,7 @@ setInterval(check, 4000);
 addEventListener("keydown", () => { if (lost) { lastTry = lastLook = 0; check(); } });                       // it may just have woken up
 /** The button while the keyboard is lost: check() tries all that needs no question, so what is left is a device to allow, or a program to start. */
 async function reconnect() {
-  if (hasProgram()) { program = await B.running(300); if (program >= B.NEWEST || !program) return search(true); }
+  if (hasProgram()) { program = await B.running(300); if (program >= B.ALL || !program) return search(true); }
   let device; try { device = (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { /* cancelled */ }
   await probe; if (!lost) return; if (device) return connect(device);
   lastTry = lastLook = 0; check();
@@ -182,7 +211,7 @@ let watching = false;
 async function setUp() {
   const box = $("bthelp"), old = program > 0 && program < B.NEWEST; box.hidden = false; if ($("bthelpold")) $("bthelpold").hidden = !old; box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
   const over = () => box.hidden, found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over, least: B.NEWEST }); watching = false;
-  if (found && !box.hidden) { program = await B.running(3000); store.set("bluetooth-program", "1"); box.hidden = true; off = false; follow(); }
+  if (found && !box.hidden) { program = await B.running(3000); store.set("bluetooth-program", "1"); box.hidden = true; off = false; keepUp(); }
 }
 /** Lets the keyboard go; the page then waits for the user instead of connecting by itself. */
 let off = false, shown = false;
@@ -852,11 +881,11 @@ async function known() {
   probing = busy = true; again = false; bar(); let device = null;
   try {
     if (hasProgram()) program = await B.running(500);
-    if (program < B.NEWEST) device = await allowed();
+    if (program < B.ALL) device = await allowed();
     if (!device && program) device = (await throughProgram(false)).device; else if (program) setUp();
   } finally { probing = busy = false; bar(); }
   if (demo || off || saved) return;
-  if (device) return connect(device); if (say[0] === "looking") status("idle"); if (page === "fw") render(); if (again) known();
+  wake(); if (device) return connect(device); if (say[0] === "looking") status("idle"); if (page === "fw") render(); if (again) known();
 }
 status(navigator.hid ? "idle" : "unsupported"); loadEffects().catch(() => { /* the pictures stay still, everything else works */ }); route();
 if (navigator.hid) {

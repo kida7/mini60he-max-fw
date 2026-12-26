@@ -9,11 +9,21 @@ export const supported = () => /Windows/.test(globalThis.navigator?.userAgent ??
 const get = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Its version if it runs, otherwise 0. Version 3 passes live key travel on. */
 export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "no-store", signal: AbortSignal.timeout(ms) }).then(async (r) => r.ok ? +(await r.text()).split(" ")[1] || 1 : 0).catch(() => 0);
-/** The version that knows all three links. */
-export const NEWEST = 4;
+/** From ALL on it does all three links, from NEWEST on it also tells the page when the keyboard moves to another one. */
+export const ALL = 4, NEWEST = 5;
 /** The link the keyboard answers on: "usb", "air", "bt" or "" for none. */
 export const where = (fetcher = get) => fetcher(BASE + "where", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then((r) => r.ok ? r.text() : "");
-/** Which of these links does the keyboard answer on? null: none. The page asks itself instead of using where(), because the program then keeps asking on
+/** Tells moved() where the keyboard is ("usb", "air", "bt" or "") now and each time that changes, at once: the program holds the question until there is
+ *  news. Ends when the program does. */
+export async function listen(moved, fetcher = get) {
+  try { for (let seen = 0; ;) {
+    const r = await fetcher(BASE + "next/" + seen, { cache: "no-store", signal: AbortSignal.timeout(40000) }); if (!r.ok) return;
+    const [n, way] = (await r.text()).split(" "); if (n && +n !== seen) { seen = +n; moved(way); }
+  } } catch { /* it ended */ }
+}
+/** Asks the program to look for the keyboard on the dongle now; the news comes through listen(). */
+export const look = (fetcher = get) => fetcher(BASE + "look", { cache: "no-store" }).catch(() => {});
+/** For version 4. Which of these links does the keyboard answer on? null: none. The page asks itself instead of using where(), because the program then keeps asking on
  *  all three links, and steady questions are bad for 2.4G. One question per link at a time: when Bluetooth is off, Windows holds it for up to a minute. */
 export function finder({ fetcher = get, patience = 2000 } = {}) {
   const waiting = {}, question = "aa10180000000100" + "0".repeat(48);           // does not keep the keyboard awake
