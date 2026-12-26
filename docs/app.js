@@ -63,7 +63,6 @@ async function connect(device) {
   if (busy) return;
   busy = true; off = false; bar();
   try {
-    if (!device) { device = (await navigator.hid.requestDevice({ filters: P.FILTERS })).find(P.linkFor); if (!device) return; }
     if (kb) await kb.close().catch(() => {});
     kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; await kb.open();
     status("reading");
@@ -78,6 +77,48 @@ async function connect(device) {
   if (page === "fw") render();                                            // its buttons were drawn while busy
   if (saved && !demo && kb?.device.opened) await putBack();
 }
+/** Does the keyboard answer on this device? The dongle may be plugged in while the switch is on Bluetooth. Throws the reason if not. */
+async function answers(device) { const k = new P.Keyboard(device); try { await k.open(); await k.read("info", 2); return device; } finally { await k.close().catch(() => {}); } }
+/** Among the devices the user allowed before: the cable first, then the dongle. */
+async function allowed() {
+  const l = (await navigator.hid?.getDevices() ?? []).filter(P.linkFor).sort((a, b) => !!P.linkFor(b).live - !!P.linkFor(a).live);
+  for (const d of l) try { return await answers(d); } catch { /* the next one */ }
+  return null;
+}
+/** Bluetooth, through its program (docs/bluetooth.js). launch: start the program if it does not run. Remembers only that this computer has it. */
+const hasProgram = () => store.get("bluetooth-program") === "1";
+async function overBluetooth(launch) {
+  if (!B.supported()) return { why: "" };
+  let there = await B.running(500); if (!there && launch) { B.launch(); status("bt_open"); there = await B.arrives(hasProgram() ? 12000 : 5000); }
+  if (!there) return { why: "bt_helper" };
+  store.set("bluetooth-program", "1"); $("bthelp").hidden = true; status("looking");
+  try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
+}
+/** The one button: cable, dongle or Bluetooth, whichever the keyboard answers on. The browser only asks when it has to: for a cable or dongle it
+ *  was never allowed to use. */
+const canConnect = !!navigator.hid || B.supported();
+let chooseFirst = false;
+async function search() {
+  if (busy) return; if (kb?.device.opened) return connect(kb.device);
+  off = false; busy = true; bar(); status("looking"); let device, bt = {};
+  try {
+    const choose = async () => { try { return (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { return null; } };   // refused when the click is too long ago
+    device = await allowed();
+    if (!device && chooseFirst) device = await choose();
+    if (!device) { bt = await overBluetooth(hasProgram()); device = bt.device; }
+    if (!device && !chooseFirst) device = await choose();
+    if (!device && bt.why === "bt_helper") { bt = await overBluetooth(true); device = bt.device; }
+  } finally { busy = false; bar(); }
+  chooseFirst = !device && bt.why !== "bt_helper"; if (device) return connect(device);
+  status(!bt.why || bt.why === "bt_none" ? "looked" : bt.why); if (bt.why === "bt_helper") setUp();
+}
+/** Shows how to install the program and connects as soon as it runs. */
+let watching = false;
+async function setUp() {
+  const box = $("bthelp"); box.hidden = false; box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
+  const over = () => box.hidden || !!saved, found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over }); watching = false;
+  if (found && !over() && !busy) search();
+}
 /** Lets the keyboard go; the page then waits for the user instead of connecting by itself. */
 let off = false, shown = false;
 async function disconnect() {
@@ -85,7 +126,7 @@ async function disconnect() {
   if (demo) { location.hash = format({ ...parse(location.hash), demo: false }); return; }
   if (dirty().length && !confirm(t("leave"))) return;
   const was = kb; off = true; busy = true; bar();
-  try { if (streaming) await was.stream(false); } catch { /* it is leaving anyway */ }
+  try { await quiet(); } catch { /* it is leaving anyway */ }
   await was?.close().catch(() => {}); streaming = null; kb = null; saved = draft = info = null; past = []; future = []; busy = false; status("not_connected"); render();
 }
 async function load(n) { if (n !== "light") return kb.read(n); const { data, sure } = await kb.readLight(); colorSure = sure; return data; }
@@ -123,7 +164,7 @@ async function save() {
   if (["base", "fn"].some((n) => dirty().includes(n)) && P.twins(draft).length) { go({ page: "keys" }); setTimeout(() => hint("twin_first")); return; }
   busy = true; bar(); status("writing");
   try {
-    if (streaming) { await kb.stream(false); streaming = false; }     // keep the line free while writing
+    await quiet();     // keep the line free while writing
     before = P.toBackup(saved);
     const todo = dirty(); saved = { ...saved }; const lit = todo.includes("light") || todo.includes("colors"); let colors;
     for (const n of todo.filter((x) => x !== "light")) {
@@ -429,10 +470,21 @@ const wantsLive = () => !!saved && (isRt() || isLive()) && !document.hidden;
 /** Switches the stream on or off to match the page. After connecting the state is unknown, so it is always sent once. */
 async function syncStream() {
   if (wantsLive() && !ticking) ticking = requestAnimationFrame(tick);
-  if (syncing || busy || demo || !kb?.device.opened || !kb.link.live) return;
-  syncing = true;
+  if (syncing || busy || demo || !kb?.device.opened || !kb.measures) return;
+  syncing = true; if (!kb.link.live) return fetchTravel(kb).finally(() => { syncing = false; });
   try { while (kb.device.opened && !busy && streaming !== wantsLive()) { const on = wantsLive(); await kb.stream(on); streaming = on; } }
   catch (e) { log("log_live", { why: why(e) }); } finally { syncing = false; }
+}
+/** Keeps the line free while something else is sent. */
+async function quiet() { if (streaming && kb.link.live) await kb.stream(false); streaming = false; }
+/** Over 2.4G and Bluetooth the page keeps asking. The samples carry their time, so the curve is right although they come in bunches. */
+async function fetchTravel(from) {
+  let bad = 0, last = performance.now(); const on = () => from === kb && kb.device.opened && !busy && !demo && wantsLive();
+  while (on() && bad < 5 && performance.now() - last < 300000) {                                 // asking keeps the keyboard awake, so not for ever
+    try { const l = await from.travel(), now = performance.now(); if (!on()) break; streaming = true; bad = 0; if (l.length) last = now; for (const s of l) feed(s, now - s.ago); await new Promise((r) => setTimeout(r, 10)); }
+    catch (e) { if (!bad++) log("log_live", { why: why(e) }); await new Promise((r) => setTimeout(r, 500)); }
+  }
+  if (from === kb) streaming = false;
 }
 function feed({ id, depth }, now = performance.now()) {
   let p = presses.get(id);
@@ -472,7 +524,10 @@ function drawRecent() {
   n.replaceChildren(...recent.map((r) => el("tr", {}, el("td", {}, P.keyById.get(r.id).label), el("td", {}, mm(r.peak) + " mm"), el("td", {}, r.ms + " ms"))));
 }
 function livePage() {
-  if (!demo && !kb?.link.live) return [el("section", { className: "card", style: "grid-column:1/-1" }, el("h2", {}, t("live_usb")), help(t("live_usb_help")))];
+  if (!demo && !kb?.measures) {
+    const helper = kb?.revision >= 9, link = helper ? el("a", { href: "m60-bluetooth.cmd", download: "" }, t("bt_get")) : el("a", { href: "#/firmware" }, t("nav_fw"));       // an old program or an old firmware
+    return [el("section", { className: "card", style: "grid-column:1/-1" }, el("h2", {}, t(helper ? "live_helper" : "live_old")), help(t(helper ? "live_helper_help" : "live_old_help")), el("div", { className: "row" }, link))];
+  }
   const stat = (key, id) => el("div", { className: "now" }, el("span", { className: "help" }, t(key)), el("b", { id }, "–"));
   setTimeout(drawRecent);
   return [el("section", { className: "card" }, el("h2", { id: "livekey" }, t("live_press")), help(t(demo ? "live_demo" : "live_help")),
@@ -481,8 +536,8 @@ function livePage() {
     el("section", { className: "card" }, el("h2", {}, t("live_chart")), svg("svg", { id: "chart", role: "img", "aria-label": t("live_chart") }), el("h3", {}, t("live_recent")),
       el("table", {}, el("thead", {}, el("tr", {}, ...["slot_key", "live_deep", "live_time"].map((k) => el("th", {}, t(k))))), el("tbody", { id: "recent" })))];
 }
-document.addEventListener("visibilitychange", syncStream);
-addEventListener("pagehide", () => { if (streaming && kb?.device.opened) kb.stream(false).catch(() => {}); });
+document.addEventListener("visibilitychange", syncStream); for (const type of ["keydown", "pointerdown"]) addEventListener(type, syncStream);     // it may have stopped asking
+addEventListener("pagehide", () => { if (streaming && kb?.link.live && kb?.device.opened) kb.stream(false).catch(() => {}); });
 // While measuring, keys must not scroll the page or press buttons.
 addEventListener("keydown", (e) => { if (isLive() && streaming && !e.ctrlKey && !e.altKey && !e.metaKey) e.preventDefault(); });
 
@@ -589,7 +644,7 @@ async function install(image) {
   try {
     const port = (await navigator.hid.getDevices()).find(F.isPort) || (await navigator.hid.requestDevice({ filters: P.FILTERS })).find(F.isPort); if (!port) return;
     busy = true; job = { image }; phase("prepare");
-    if (streaming) { await kb.stream(false); streaming = false; }
+    await quiet();
     if (!await kb.isModel()) throw new P.KbError("fw_model");
     const now = {}; for (const n of P.EDITABLE) now[n] = await load(n);
     carry = P.toBackup(now); download(carry); await kb.close();
@@ -604,7 +659,7 @@ async function update(image) {
   const on = kb; let sent = false, awake;
   try {
     busy = true; job = { image, air: true }; phase("prepare"); try { awake = await navigator.wakeLock?.request("screen"); } catch { /* the user keeps the computer awake */ }
-    if (streaming) { await kb.stream(false); streaming = false; }
+    await quiet();
     if (await A.send(kb, image, phase)) {
       sent = true; phase("start"); await A.restart(kb);
       if (on.link.live) { await kb.close().catch(() => {}); saved = draft = info = kb = null; past = []; future = []; }              // over USB it comes back as a new connection
@@ -613,16 +668,6 @@ async function update(image) {
     phase("done", 1); busy = false; status("fw_done"); render(); if (kb) await connect(kb.device); else later();
   } catch (e) { failed(e); if (sent) { job.restarted = true; render(); } else if (kb?.device.opened) ready(); }
   finally { awake?.release().catch(() => {}); }
-}
-/** Starts the program for Bluetooth (docs/bluetooth.js), or shows how to install it and connects as soon as it runs. */
-let watching = false;
-async function connectBluetooth() {
-  if (busy) return; busy = true; bar(); status("bt_look"); let found = false;
-  try { found = await B.running(400); if (!found) { B.launch(); status("bt_open"); found = await B.arrives(12000); } } finally { busy = false; bar(); }
-  const box = $("bthelp"); box.hidden = found; if (found) return connect(new B.BluetoothKeyboard());
-  status("bt_helper"); box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
-  const over = () => box.hidden || !!saved; found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over }); watching = false;
-  if (found && !over() && !busy) { box.hidden = true; connect(new B.BluetoothKeyboard()); }
 }
 async function pickBoot() {
   try { const [device] = await navigator.hid.requestDevice({ filters: [F.BOOT, P.PORT] }); if (!device) return; if (!device.opened) await device.open(); return device; }
@@ -653,14 +698,14 @@ function fwPage() {
     if (!file.files[0]) return; const image = F.findImage(new Uint8Array(await file.files[0].arrayBuffer())); if (!image) return status("fw_file");
     chosen = { name: file.files[0].name, image }; render();
   } });
-  const result = job?.phase === "done" ? card(el("h2", {}, t("fw_done")), help(t(saved ? (job.restored ? "fw_restored" : "fw_running") : carry ? "fw_reconnect_restore" : "fw_reconnect")), !saved && el("div", { className: "row" }, btn(t("connect"), () => connect(null), { className: "main" })))
+  const result = job?.phase === "done" ? card(el("h2", {}, t("fw_done")), help(t(saved ? (job.restored ? "fw_restored" : "fw_running") : carry ? "fw_reconnect_restore" : "fw_reconnect")), !saved && el("div", { className: "row" }, btn(t("connect"), search, { className: "main" })))
     : job?.phase === "failed" ? card(el("h2", {}, t("fw_failed")), help(LANGS.en[job.why] ? t(job.why) : job.why, "warn"), help(t(job.restarted ? "fw_failed_restarted" : job.erased ? "fw_failed_erased" : "fw_failed_safe"))) : null;
   const why = demo ? "fw_need_real" : !open ? "fw_need_connect" : dirty().length ? "fw_need_save" : "";
   const main = card(el("h2", {}, t("nav_fw")),
     el("div", { className: "stats" }, line("fw_now", info?.fw ? running() : t("fw_unknown")), line("fw_latest", latest ? t("fw_name", { base: latest.base, n: latest.revision }) : latestError ? "–" : "…")),
     latestError && el("div", { className: "row" }, help(t(latestError), "warn"), btn(t("retry"), () => { latestError = ""; render(); })),
     why && help(t(why), "warn"), info?.fw === "new" && help(t("fw_up_to_date")),
-    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), () => connect(null), { disabled: busy || !navigator.hid }), !saved && btn(t("connect_bt"), connectBluetooth, { disabled: busy || !B.supported() })),
+    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), search, { disabled: busy || !canConnect })),
     help(t("fw_keeps")), help(t("fw_risk"), "warn"));
   const own = card(el("h2", {}, t("fw_own")), help(t("fw_own_help")), el("div", { className: "row" }, btn(t("fw_choose"), () => file.click()), file, chosen && btn(t("fw_write_file", { name: chosen.name }), () => A.fits(chosen.image) ? update(chosen.image) : install(chosen.image), { disabled: wait || (!usb && !A.fits(chosen.image)) })), chosen && !usb && !A.fits(chosen.image) && help(t("fw_need_usb"), "warn"));
   const stuck = card(el("h2", {}, t("fw_stuck")), help(t("fw_stuck_help")), el("div", { className: "row" },
@@ -691,7 +736,7 @@ function panel() {
 }
 function bar() {
   $("savebar").hidden = !dirty().length && !future.length; $("save").disabled = busy || !dirty().length; $("discard").disabled = busy || !dirty().length;
-  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("off").disabled = busy; $("connect").disabled = $("connect2").disabled = busy || !navigator.hid; $("connectbt").disabled = busy || !B.supported();
+  $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("off").disabled = busy; $("connect").disabled = $("connect2").disabled = busy || !canConnect;
 }
 function render() {
   document.documentElement.lang = lang;
@@ -714,18 +759,25 @@ function render() {
 
 const langs = () => $("lang").replaceChildren(...Object.entries(LANGS).map(([k, v]) => toggleBtn({ vi: "VI", en: "EN", zh: "中文" }[k], k === lang, () => { lang = k; store.set("lang", lang); langs(); render(); say[0] ? status(...say) : 0; if (saved && !say[0]) ready(); }, ""))); langs();
 $("off").onclick = disconnect;
-$("connect").onclick = () => connect(kb?.device.opened ? kb.device : null); $("connect2").onclick = () => connect(null); $("connectbt").onclick = connectBluetooth; $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
+$("connect").onclick = search; $("connect2").onclick = search; $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
 $("save").onclick = save; $("undo").onclick = () => step(past, future); $("redo").onclick = () => step(future, past);
 $("discard").onclick = () => edit("", () => { draft = copy(saved); });
 addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && saved && e.target.type !== "search") { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); } });
 addEventListener("beforeunload", (e) => { if (flashing() || (!demo && dirty().length)) e.preventDefault(); });
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installer = e; if (page === "device" && saved) render(); });
 
-/** Connects a keyboard the user allowed before, if one is plugged in. */
-function known() { navigator.hid?.getDevices().then((l) => { const d = l.find(P.linkFor); if (d && !demo && !off) connect(d); }); }
+/** Connects a keyboard that needs no question to the user. */
+let probing = false, again = false;                                      // again: something was plugged in meanwhile
+async function known() {
+  if (probing) again = true; if (busy || demo || off || saved) return;
+  probing = busy = true; again = false; bar(); let device = null;
+  try { device = await allowed() ?? (hasProgram() && await B.running(500) ? (await overBluetooth(false)).device : null); } finally { probing = busy = false; bar(); }
+  if (demo || off || saved) return;
+  if (device) return connect(device); if (say[0] === "looking") status("idle"); if (page === "fw") render(); if (again) known();
+}
 status(navigator.hid ? "idle" : "unsupported"); loadEffects().catch(() => { /* the pictures stay still, everything else works */ }); route();
 if (navigator.hid) {
   navigator.hid.addEventListener("disconnect", (e) => { if (kb?.device === e.device && !flashing()) status("unplugged"); });
-  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !off && !kb?.device.opened) connect(e.device); });
+  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !off && !kb?.device.opened) saved ? connect(e.device) : known(); });
   known();
 }

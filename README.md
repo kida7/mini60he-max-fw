@@ -6,7 +6,7 @@ Dự án không chính thức cho bàn phím AULA MINI60HE MAX (USB `0C45:80A1`)
 
 ## Nạp hoặc cập nhật firmware
 
-1. Kết nối bàn phím bằng dây USB, dongle 2.4G hoặc Bluetooth. Bluetooth cần bàn phím đã có bản vá, xem bên dưới.
+1. Kết nối bàn phím bằng dây USB, dongle 2.4G hoặc Bluetooth rồi bấm **Kết nối**, trang tự nhận kiểu. Bluetooth cần bàn phím đã có bản vá, xem bên dưới.
 2. Mở [mục Firmware](https://kida7.github.io/mini60he-max-fw/#/firmware), bấm **Kết nối**, rồi **Nạp bản vá** hoặc **Cập nhật**.
 3. Bàn phím nhận bản mới trong lúc vẫn chạy, rồi tự khởi động lại. Cài đặt, macro và hiệu chuẩn được giữ nguyên.
 
@@ -14,7 +14,7 @@ Cách này cần firmware V1.53 (gốc hoặc đã vá). Với bản khác, đ�
 
 ## Bluetooth
 
-Cần bản vá 5 trở lên, nạp một lần qua dây hoặc 2.4G, và một chương trình nhỏ trên Windows. Bấm nút **Bluetooth** trên trang rồi làm theo hướng dẫn. Từ bản vá 8, cài đặt và cập nhật đi thẳng qua Bluetooth. Lần cập nhật từ bản vá 5–7 lên 8 mất vài phút. Nếu bàn phím không trả lời, gõ một phím để đánh thức nó.
+Cần bản vá 5 trở lên, nạp một lần qua dây hoặc 2.4G, và một chương trình nhỏ trên Windows. Bấm **Kết nối** trên trang rồi làm theo hướng dẫn. Từ bản vá 8, cài đặt và cập nhật đi thẳng qua Bluetooth. Lần cập nhật từ bản vá 5–7 lên 8 mất vài phút. Nếu bàn phím không trả lời, gõ một phím để đánh thức nó.
 
 ## Rủi ro
 

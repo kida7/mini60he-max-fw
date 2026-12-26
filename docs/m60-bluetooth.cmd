@@ -185,6 +185,7 @@ public static class M60 {
         }
         Array.Copy(cache, (at - cacheAt) * unit, o, 8, n); return o;
       }
+      if (cmd == 0x19) { var w = Talk(new byte[] { 0xb3 }, 2); var all = new byte[8 + w.Length]; Array.Copy(o, all, 8); w.CopyTo(all, 8); return all; }   // live travel: as much as there is, not one message
       cache = null; var s = new byte[4 + (cmd == 0x40 ? 0 : n)]; s[0] = (byte)cmd; s[1] = (byte)(n | (q[6] != 0 ? 0x80 : 0)); s[2] = q[3]; s[3] = q[4]; Array.Copy(q, 8, s, 4, s.Length - 4);
       if (cmd == 0x45) { Talk(s, 1); return o; }                                   // restarts, so there is no answer
       var r = Patient(s); if (cmd >> 4 != 2 && cmd != 0x42) Array.Copy(r, 0, o, 8, Math.Min(r.Length, 24)); return o;
@@ -208,7 +209,7 @@ public static class M60 {
     bool ok = host == "127.0.0.1:" + PORT && origin == "https://kida7.github.io"; if (ok) lastCall = DateTime.UtcNow;
     string status = "403 Forbidden", body = "";
     if (ok && lines[0].StartsWith("OPTIONS ")) status = "204 No Content";
-    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 2"; }
+    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 3"; }
     else if (ok && lines[0].StartsWith("POST /ask ") && size == 64) {
       var t = new byte[64]; int a = 0, r; while (a < 64 && (r = s.Read(t, a, 64 - a)) > 0) a += r;
       try { var q = new byte[32]; for (int j = 0; j < 32; j++) q[j] = Convert.ToByte(Encoding.ASCII.GetString(t, j * 2, 2), 16); body = BitConverter.ToString(Ask(q)).Replace("-", ""); status = "200 OK"; }
@@ -236,9 +237,14 @@ try {
   Set-ItemProperty $k '(default)' "URL:$name"; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty "$k\Application" ApplicationName $name; Set-ItemProperty "$k\shell\open" FriendlyAppName $name
   Set-ItemProperty "$k\shell\open\command" '(default)' $run
   $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\M60Bluetooth'; [void](New-Item -Force $k)
-  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '2'
+  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '3'
   Set-ItemProperty $k UninstallString "`"$env:SystemRoot\System32\cmd.exe`" /d /c call `"$file`" uninstall"; Set-ItemProperty $k NoModify 1 -Type DWord; Set-ItemProperty $k NoRepair 1 -Type DWord
+  # An older version that still runs would keep the port. Only this program is ended, nothing else that may listen there.
+  foreach ($c in @(Get-NetTCPConnection -LocalPort 18088 -State Listen -ErrorAction SilentlyContinue)) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)"
+    if ($p.Name -eq 'powershell.exe' -and $p.CommandLine -like '*$env:SELF*#POWER*SHELL#*') { Stop-Process -Id $p.ProcessId -Force; Start-Sleep -Milliseconds 500 }
+  }
   Start-Process 'm60-bluetooth:start'
-  Write-Host 'Da cai xong. Quay lai trang cai dat, trang se tu ket noi. Tu lan sau chi can bam "Bluetooth".'
-  Write-Host 'Installed. Go back to the settings page, it connects by itself. From now on just press "Bluetooth".'
+  Write-Host 'Da cai xong. Quay lai trang cai dat, trang se tu ket noi. Tu lan sau chi can bam "Ket noi".'
+  Write-Host 'Installed. Go back to the settings page, it connects by itself. From now on just press "Connect".'
 } catch { Write-Host "Khong cai duoc / Could not install: $($_.Exception.Message)" }

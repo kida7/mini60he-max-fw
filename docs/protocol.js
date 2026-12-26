@@ -48,7 +48,7 @@ export class Keyboard {
     if (d[0] === 0x55 && d[1] === 0xfb) { const p = parseTravel(d); if (p) this.onTravel?.(p); return; }
     const w = this.waiting;
     if (!w || d[0] !== 0x55 || d[1] !== w.cmd || d[2] !== w.len || (d[3] | d[4] << 8) !== w.addr) return;
-    this.waiting = null; w.done(d.slice(8, 8 + w.len));
+    this.waiting = null; w.done(w.len ? d.slice(8, 8 + w.len) : d.slice(8));
   }
   async #exchange(cmd, addr, len, last, payload, tries = this.tries) {
     const { report, gap, timeout } = this.link;
@@ -78,7 +78,12 @@ export class Keyboard {
   }
   #serial(job) { const p = this.queue.then(job, job); this.queue = p.catch(() => {}); return p; }
 
-  /** Live key travel, USB only. Only flips a flag in RAM (checked in tests/emulate_travel.py); keys report while they are pressed. */
+  /** Can this link and this firmware measure? Over USB always, otherwise from patch 9 on. */
+  get measures() { return !!this.link.live || (this.revision >= 9 && (this.device.version ?? 3) >= 3); }                  // version: docs/bluetooth.js
+  /** Live key travel over 2.4G and Bluetooth: what the keys did since the last question, oldest first. ago: ms. It stops by itself 2 s after the
+   *  last question (tools/patch_travel.py). */
+  travel() { return this.#serial(async () => parseSamples(await this.#exchange(0x19, 0, this.link.gap ? 24 : 0, true, null, 2))); }
+  /** The same over USB: only flips a flag in RAM (checked in tests/emulate_travel.py); keys report while they are pressed. */
   stream(on) { return this.#serial(() => this.#exchange(on ? 0x66 : 0x67, 0, 0, false, null, 2)); }
 
   /** One command as it is, for updates (docs/air.js). step: payload bytes per message. */
@@ -172,7 +177,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 8;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 9;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],
@@ -253,6 +258,12 @@ export function describe(e, t) {
 export function parseTravel(d) {
   const depth = d[10] | d[11] << 8;
   return keyById.has(d[2]) && depth <= 400 ? { id: d[2], depth } : null;
+}
+
+/** count, now, then 3 bytes each: key id (bit 7 = bit 8 of the depth), depth in 0.01 mm, time; times in 4 ms, modulo 256. Depth 0: released. */
+export function parseSamples(d) {
+  return Array.from({ length: Math.min(d[0], Math.floor((d.length - 2) / 3)) }, (_, i) => { const [a, b, at] = d.slice(2 + 3 * i, 5 + 3 * i); return { id: a & 127, depth: b | a >> 7 << 8, ago: (d[1] - at & 255) * 4 }; })
+    .filter((s) => keyById.has(s.id) && s.depth <= 500);
 }
 
 // ---- moving functions between keys ------------------------------------------

@@ -6,7 +6,8 @@ const BASE = "http://127.0.0.1:18088/", SCHEME = "m60-bluetooth:start";
 /** The program is made for Windows. */
 export const supported = () => /Windows/.test(globalThis.navigator?.userAgent ?? "");
 const get = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "no-store", signal: AbortSignal.timeout(ms) }).then((r) => r.ok, () => false);
+/** Its version if it runs, otherwise 0. Version 3 passes live key travel on. */
+export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "no-store", signal: AbortSignal.timeout(ms) }).then(async (r) => r.ok ? +(await r.text()).split(" ")[1] || 1 : 0).catch(() => 0);
 /** Waits for the program. One attempt may take long: Chrome could be asking for permission. */
 export async function arrives(ms, { each = 3000, pause = 300, stop = () => false, fetcher } = {}) {
   for (const end = Date.now() + ms; Date.now() < end && !stop();) { if (await running(each, fetcher)) return true; await sleep(pause); }
@@ -18,7 +19,7 @@ export function launch() { const f = document.createElement("iframe"); f.hidden 
 export class BluetoothKeyboard extends EventTarget {
   vendorId = 0x0c45; productId = 0xfefe; collections = [{ usagePage: 0xffe0, usage: 0xffe4 }]; opened = false;
   constructor(fetcher = get) { super(); this.fetcher = fetcher; }
-  async open() { this.opened = true; }
+  async open() { this.version = await running(3000, this.fetcher); if (!this.version) throw new KbError("bt_helper"); this.opened = true; }
   async close() { this.opened = false; }
   async sendReport(_, data) {
     let r, text; const body = [...data].map((v) => v.toString(16).padStart(2, "0")).join("");
