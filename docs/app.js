@@ -847,7 +847,7 @@ function drawVia() {
   const outdated = state && program > 0 && program < B.NEWEST;                // then the page cannot follow the keyboard
   const key = state && { on: "via_on", read: "via_read", gone: "via_gone" }[state];
   $("via").hidden = demo; $("via").className = state;
-  $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now })), outdated && el("a", { href: "m60-bluetooth.cmd", download: "", className: "warn", onclick: () => setUp() }, t("via_old"))].filter(Boolean));
+  $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now && state !== "gone" ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now })), outdated && el("a", { href: "m60-bluetooth.cmd", download: "", className: "warn", onclick: () => setUp() }, t("via_old"))].filter(Boolean));
 }
 function bar() {
   drawVia();
