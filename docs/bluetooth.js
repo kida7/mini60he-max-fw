@@ -9,8 +9,9 @@ export const supported = () => /Windows/.test(globalThis.navigator?.userAgent ??
 const get = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Its version if it runs, otherwise 0. Version 3 passes live key travel on. */
 export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "no-store", signal: AbortSignal.timeout(ms) }).then(async (r) => r.ok ? +(await r.text()).split(" ")[1] || 1 : 0).catch(() => 0);
-/** From ALL on it does all three links, from NEWEST on it also tells the page when the keyboard moves to another one. */
-export const ALL = 4, NEWEST = 5;
+/** From ALL on it does all three links, from NEWEST on it also tells the page when the keyboard moves to another one.
+ *  Version 5 did too, but said Bluetooth while only the radio chip was still connected there, so it is asked like version 4. */
+export const ALL = 4, NEWEST = 6;
 /** The link the keyboard answers on: "usb", "air", "bt" or "" for none. */
 export const where = (fetcher = get) => fetcher(BASE + "where", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then((r) => r.ok ? r.text() : "");
 /** Tells moved() where the keyboard is ("usb", "air", "bt" or "") now and each time that changes, at once: the program holds the question until there is

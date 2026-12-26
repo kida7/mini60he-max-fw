@@ -173,7 +173,8 @@ public static class M60 {
     for (int t = 0; ; t++) try { if (q[0] == 0xb0 && q[4] > most) q[4] = (byte)most; return Talk(q, 1); }
       catch (Fail e) { if (t == 7 || e.Message != "silent") throw; if (q[0] == 0xb0 && most > 24) most /= 2; if (t > 0 && gap < 40) { gap += 10; try { Talk(new byte[] { 0xb1, (byte)gap }, 2); } catch (Fail) {} } }  // answers get lost: ask for a slower pace
   }
-  static byte[] AskBt(byte[] q) { try { var r = Ask(q); return r; } catch (Fail e) { if (e.Message == "silent") gone = true; throw; } }   // opened again next time: it may have left and come back
+  static long btHeard = -100000;
+  static byte[] AskBt(byte[] q) { try { var r = Ask(q); btHeard = Now; return r; } catch (Fail e) { if (e.Message == "silent") gone = true; throw; } }   // opened again next time: it may have left and come back
   public static byte[] Ask(byte[] q) {
     lock (gate) {
       int cmd = q[1], n = q[2], at = q[3] | q[4] << 8; if (q[0] != 0xaa || n > 24) throw new FormatException();
@@ -258,8 +259,9 @@ public static class M60 {
   }
   static readonly Port usb = new Port("usb", "vid_0c45&pid_80a1", 0xff68, 0x61, 64, 0, 600), air = new Port("air", "vid_0c45&pid_fefc", 0xff80, 1, 32, 28, 900);
 
-  // Which link is the keyboard on? Windows knows by itself which Bluetooth keyboard is connected and whether the cable is there, without a message to
-  // the keyboard. Only the dongle has to be asked, as it stays plugged in whatever the switch says, and only until it answers: steady questions make the
+  // Which link is the keyboard on? Windows knows by itself whether the cable is there. That a Bluetooth keyboard is connected is not enough: its radio chip can
+  // hold that link while the switch is on 2.4G, so the keyboard itself has to answer there as well.
+  // The dongle has to be asked, as it stays plugged in whatever the switch says, but only until it answers: steady questions make the
   // 2.4G link drop. So after the keyboard left another link it is asked each second for 12 seconds, then every 20, and when the page says /look.
   [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint node, string id, uint f);
   [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out uint parent, uint node, uint f);
@@ -274,6 +276,31 @@ public static class M60 {
     if (w == "bt") { foreach (string p in Paths(FFE0)) if (p.Contains("0c45_pid&fefe") && Connected(p)) return true; return false; }
     string id = w == "usb" ? "vid_0c45&pid_80a1" : "vid_0c45&pid_fefc"; foreach (string p in Paths(HID)) if (p.Contains(id)) return true; return false;
   }
+  // One question straight over Bluetooth, on a thread of its own: without an answer it takes 1.5 s. Patch 5 to 7 (lock LEDs) has no such way, there Windows is believed.
+  static bool btOn, btBusy; static int btSilent; static long btNext;
+  static bool ProbeBt() {
+    var q = new byte[] { 0xb0, 0x10, 0, 0, 24 }; if (Board != null) return Board("bt", q) != null; if (Wire != null || Air != null) return true;
+    lock (gate) {
+      if (leds != null && !gone) return true;
+      try {
+        if (gatt == null || gone) { Close(); bool ok = false; foreach (string p in Paths(FFE0)) if (p.Contains("0c45_pid&fefe") && Connected(p) && (ok = OpenGatt(p))) break; if (!ok) { Close(); return false; } gone = false; }
+        TalkGatt(q, 1); return true;
+      } catch (Fail) { gone = true; return false; }
+    }
+  }
+  static bool AnswersBt() {
+    if (!IsNear("bt")) { btOn = false; btSilent = 0; btNext = 0; return false; }
+    if (Now - btHeard < 1500) { btOn = true; btSilent = 0; }
+    else if (!btBusy && Now >= btNext) {
+      btBusy = true;
+      ThreadPool.QueueUserWorkItem(delegate {
+        bool ok = false; try { ok = ProbeBt(); } catch {}
+        if (ok) { btHeard = Now; btOn = true; btSilent = 0; } else if (++btSilent > 1) btOn = false;
+        btNext = Now + (ok || btSilent < 2 ? 0 : at == "air" ? 3000 : 1000); btBusy = false;
+      });
+    }
+    return btOn;
+  }
   static string at = ""; static int change = 1; static bool known, look, usbOn; static long wanted = -100000, usbNext, airNext, airUntil; static readonly object news = new object();
   static string Find() {
     string on = at;
@@ -281,7 +308,7 @@ public static class M60 {
       if (on == "usb" && Now - usb.Heard < 700) return on;
       if (Now >= usbNext) { usbOn = usb.Probe() || on == "usb" && usb.Probe(); usbNext = Now + 700; } if (usbOn) return "usb";
     } else usbOn = false;
-    if (IsNear("bt")) return "bt";
+    if (AnswersBt()) return "bt"; if (!known && btSilent < 2 && IsNear("bt")) return null;                  // not decided yet
     if (on == "usb" || on == "bt") { airNext = 0; airUntil = Now + 12000; return ""; }
     if (!IsNear("air")) return "";
     if (look || !known) { look = false; airNext = 0; airUntil = Now + 12000; if (on == "air") return ""; }     // "" first, so the page also hears that it is back
@@ -293,7 +320,7 @@ public static class M60 {
     while (true) {
       Thread.Sleep(200);
       if (Now - wanted > 5000) { lock (news) { known = false; at = ""; } continue; }
-      string w; try { w = Find(); } catch { continue; }
+      string w; try { w = Find(); } catch { continue; } if (w == null) continue;
       lock (news) { if (w != at) { at = w; change++; } known = true; Monitor.PulseAll(news); }
     }
   }
@@ -320,7 +347,7 @@ public static class M60 {
     bool ok = host == "127.0.0.1:" + PORT && origin == "https://kida7.github.io"; if (ok) lastCall = DateTime.UtcNow;
     string status = "403 Forbidden", body = "";
     if (ok && lines[0].StartsWith("OPTIONS ")) status = "204 No Content";
-    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 5"; }
+    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 6"; }
     else if (ok && lines[0].StartsWith("GET /where ")) { wanted = Now; status = "200 OK"; body = at; }                                // for older pages
     else if (ok && lines[0].StartsWith("GET /next/")) { int seen; int.TryParse(lines[0].Substring(10).Split(' ')[0], out seen); body = Next(seen); status = "200 OK"; }
     else if (ok && lines[0].StartsWith("GET /look ")) { wanted = Now; look = true; status = "200 OK"; }
@@ -351,7 +378,7 @@ try {
   Set-ItemProperty $k '(default)' "URL:$name"; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty "$k\Application" ApplicationName $name; Set-ItemProperty "$k\shell\open" FriendlyAppName $name
   Set-ItemProperty "$k\shell\open\command" '(default)' $run
   $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\M60Bluetooth'; [void](New-Item -Force $k)
-  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '5'
+  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '6'
   Set-ItemProperty $k UninstallString "`"$env:SystemRoot\System32\cmd.exe`" /d /c call `"$file`" uninstall"; Set-ItemProperty $k NoModify 1 -Type DWord; Set-ItemProperty $k NoRepair 1 -Type DWord
   # An older version that still runs would keep the port. Only this program is ended, nothing else that may listen there.
   foreach ($c in @(Get-NetTCPConnection -LocalPort 18088 -State Listen -ErrorAction SilentlyContinue)) {

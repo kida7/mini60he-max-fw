@@ -103,7 +103,7 @@ async function throughProgram(launch) {
   for (const end = Date.now() + 6000; Date.now() < end;) { const way = await find(["usb", "air", "bt"]); if (way) return { device: new B.BluetoothKeyboard(undefined, way) }; await new Promise((r) => setTimeout(r, 300)); }
   return { why: "bt_none" };
 }
-/** Goes to the link the keyboard is on as soon as it was switched or plugged in: the program tells (version 5). */
+/** Goes to the link the keyboard is on as soon as it was switched or plugged in: the program tells (version 6). */
 let whereNow = null, listening = false, tryAt = 0, pause = 2000, lookedAt = 0;   // whereNow: what the program said last, null: nothing yet
 async function listen() {
   if (listening) return; listening = true;
