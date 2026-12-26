@@ -13,20 +13,15 @@ export const running = (ms, fetcher = get) => fetcher(BASE + "hello", { cache: "
 export const NEWEST = 4;
 /** The link the keyboard answers on: "usb", "air", "bt" or "" for none. */
 export const where = (fetcher = get) => fetcher(BASE + "where", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then((r) => r.ok ? r.text() : "");
-/** where(), but Bluetooth is believed only while the keyboard answers: when it is switched off or moved, Windows holds the last message back for up to a
- *  minute, and the program says "bt" until then. The other two links are asked directly meanwhile. null: nothing answered within the patience. */
-export function locator({ fetcher = get, patience = 2000, head = 600, fresh = 1200 } = {}) {
-  const waiting = {}; let heard = -Infinity;
-  const question = "aa10180000000100" + "0".repeat(48);                         // does not keep the keyboard awake
+/** Which of these links does the keyboard answer on? null: none. The page asks itself instead of using where(), because the program then keeps asking on
+ *  all three links, and steady questions are bad for 2.4G. One question per link at a time: when Bluetooth is off, Windows holds it for up to a minute. */
+export function finder({ fetcher = get, patience = 2000 } = {}) {
+  const waiting = {}, question = "aa10180000000100" + "0".repeat(48);           // does not keep the keyboard awake
   const answers = (way) => waiting[way] ??= fetcher(BASE + "ask/" + way, { method: "POST", body: question, cache: "no-store" }).then((r) => r.ok, () => false).finally(() => { delete waiting[way]; });
-  const yes = (way) => answers(way).then((ok) => ok ? way : new Promise(() => {}));
-  return async () => {
-    const way = await where(fetcher); if (way !== "bt" || Date.now() - heard < fresh) return way;
-    const bt = yes("bt"), late = sleep(patience).then(() => null);
-    const found = await Promise.race([bt, sleep(head).then(() => Promise.race([bt, yes("usb"), yes("air"), late]))]);
-    if (found === "bt") heard = Date.now();
-    return found;
-  };
+  return (ways) => new Promise((done) => {
+    let left = ways.length; setTimeout(done, patience, null);
+    for (const way of ways) answers(way).then((ok) => { left--; if (ok) done(way); else if (!left) done(null); });
+  });
 }
 /** asks: travel is fetched, not sent by itself. The program repeats lost messages. */
 const WAYS = { usb: { ...LINKS[0], report: 32, timeout: 60000, tries: 1, asks: true }, air: { ...LINKS[1], gap: 1, timeout: 60000, tries: 1 }, bt: LINKS[2] };
