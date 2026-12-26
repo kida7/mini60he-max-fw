@@ -97,17 +97,17 @@ async function throughProgram(launch) {
   if (!program) return { why: "bt_helper" };
   store.set("bluetooth-program", "1"); if (program < B.NEWEST) setUp(); else $("bthelp").hidden = true; status("looking");
   if (program < B.NEWEST) try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
-  for (let n = 0; n < 15; n++) { const way = await B.where().catch(() => ""); if (way) return { device: new B.BluetoothKeyboard(undefined, way) }; await new Promise((r) => setTimeout(r, 300)); }
+  for (const end = Date.now() + 6000; Date.now() < end;) { const way = await locate().catch(() => ""); if (way) return { device: new B.BluetoothKeyboard(undefined, way) }; await new Promise((r) => setTimeout(r, 300)); }
   return { why: "bt_none" };
 }
 /** The program says where the keyboard is, so the page goes there as soon as it was switched or plugged in. */
-let following = false, nowhere = 0;
+let following = false, nowhere = 0; const locate = B.locator();
 async function follow() {
   if (following || program < B.NEWEST || busy || demo || off || flashing() || document.hidden) return;
   following = true; let way = "";
-  try { way = await B.where(); } catch { program = await B.running(1000); } finally { following = false; }
+  try { way = await locate(); } catch { program = await B.running(1000); } finally { following = false; }
   if (busy || demo || off || flashing()) return;
-  nowhere = way ? 0 : nowhere + 1;
+  nowhere = way ? 0 : nowhere + (way === null ? 2 : 1);                   // null took two seconds already
   if (way && (!saved || !kb || lost || B.wayOf(kb.link) !== way)) return connect(new B.BluetoothKeyboard(undefined, way));
   if (nowhere > 2 && saved && !lost) { lost = true; streaming = null; status("lost"); bar(); }
 }
