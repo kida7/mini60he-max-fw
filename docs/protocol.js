@@ -171,7 +171,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 6;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 8;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],

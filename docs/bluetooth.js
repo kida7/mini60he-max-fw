@@ -1,6 +1,6 @@
-// The keyboard over Bluetooth, reached through a small program on this computer (m60-bluetooth.cmd installs it): the radio chip passes no settings on in
-// this mode, so they travel in the lock LEDs and in consumer usages, which a browser cannot do. The way comes from kida7/xinmeng-m87-pro-v2; the
-// keyboard's side is tools/patch_bluetooth.py, patch 5 and later. It looks like a WebHID device to protocol.js. No DOM is needed to load this.
+// The keyboard over Bluetooth, reached through a small program on this computer (m60-bluetooth.cmd installs it): it talks to the GATT service FFE0 of the
+// keyboard, or, with patch 5 to 7, through the lock LEDs and consumer usages. The keyboard's side is tools/patch_bluetooth.py. It looks like a WebHID
+// device to protocol.js. No DOM is needed to load this.
 import { KbError } from "./protocol.js";
 const BASE = "http://127.0.0.1:18088/", SCHEME = "m60-bluetooth:start";
 /** The program is made for Windows. */

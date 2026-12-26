@@ -103,7 +103,7 @@ async function sync(names) {
   } catch { /* the next read or save reports it */ } finally { rereading = false; }
 }
 addEventListener("focus", () => sync(P.EDITABLE));
-setInterval(() => page === "led" && !kb?.link.gap && sync(["light"]), 3000);
+setInterval(() => page === "led" && kb?.link.live && sync(["light"]), 3000);
 const ready = () => { status("", null); $("link").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: info.version }) + (demo ? "" : ` (${t("fw_" + info.fw)})`)].join(" · "); battery(); };
 const hint = (key) => { status(key); setTimeout(() => say[0] === key && ready(), 4000); };
 function startDemo() {

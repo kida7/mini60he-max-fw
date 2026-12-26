@@ -33,6 +33,16 @@ public static class M60 {
   [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr p, ushort[] c);
   [DllImport("user32.dll")] static extern short GetKeyState(int k);
   static readonly Guid HID = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030"), KBD = new Guid("884b96c3-56ef-11d1-bc8c-00a0c91405dd");
+  // GATT, flat: bthledef.h's structures are read and written as bytes.  Service 24, characteristic 36, descriptor 32, descriptor value 80 bytes.
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTGetServices(SafeFileHandle h, ushort n, byte[] b, out ushort got, uint f);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTGetCharacteristics(SafeFileHandle h, byte[] service, ushort n, byte[] b, out ushort got, uint f);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTGetDescriptors(SafeFileHandle h, byte[] c, ushort n, byte[] b, out ushort got, uint f);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTSetDescriptorValue(SafeFileHandle h, byte[] d, byte[] v, uint f);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTSetCharacteristicValue(SafeFileHandle h, byte[] c, byte[] v, ulong w, uint f);
+  delegate void Changed(int type, IntPtr e, IntPtr context);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTRegisterEvent(SafeFileHandle h, int type, byte[] what, Changed f, IntPtr context, out IntPtr e, uint flags);
+  [DllImport("BluetoothApis.dll")] static extern int BluetoothGATTUnregisterEvent(IntPtr e, uint flags);
+  static readonly Guid FFE0 = new Guid("0000ffe0-0000-1000-8000-00805f9b34fb");
   public class Fail : Exception { public Fail(string s) : base(s) {} }
 
   static List<string> Paths(Guid g) {
@@ -51,14 +61,53 @@ public static class M60 {
   static SafeFileHandle leds; static FileStream input; static readonly object gate = new object();
   static readonly Queue<ushort> got = new Queue<ushort>(); static int tag, shown; static DateTime lastUse; static bool dirty; static bool gone, wired;
 
-  static void Close() { if (input != null) try { input.Close(); } catch {} if (leds != null) leds.Close(); input = null; leds = null; cache = null; gap = 0; most = 192; }
+  // Straight: the radio chip passes FFE4 of its service FFE0 on, 31 of 32 bytes, and the keyboard answers in notifications (patch 8 and later).
+  static SafeFileHandle gatt; static byte[] pipe; static IntPtr reg; static readonly Changed changed = OnChanged;
+  static readonly Dictionary<int, byte[]> parts = new Dictionary<int, byte[]>();
+  public static Action<byte[]> Air;                                               // for the tests, as Wire is
+  static void OnChanged(int type, IntPtr e, IntPtr context) {
+    try { IntPtr v = Marshal.ReadIntPtr(e, 2 * IntPtr.Size); int n = Marshal.ReadInt32(v); if (n < 0 || n > 512) return; var b = new byte[n]; Marshal.Copy(new IntPtr(v.ToInt64() + 4), b, 0, n); Notified(b); } catch {}
+  }
+  public static void Notified(byte[] b) { if (b.Length == 32) lock (parts) { if (b[0] >> 6 == tag) parts[b[0] & 63] = b; Monitor.Pulse(parts); } }
+  static bool OpenGatt(string p) {
+    gatt = CreateFileW(p, 0xc0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (gatt.IsInvalid) return false;
+    var service = new byte[24]; var all = new byte[36 * 8]; ushort n; if (BluetoothGATTGetServices(gatt, 1, service, out n, 0) != 0 || n != 1) return false;
+    if (BluetoothGATTGetCharacteristics(gatt, service, 8, all, out n, 0) != 0) return false; pipe = null;
+    for (int i = 0; i < n; i++) if (all[36 * i + 4] != 0 && BitConverter.ToUInt16(all, 36 * i + 8) == 0xffe4) { pipe = new byte[36]; Array.Copy(all, 36 * i, pipe, 0, 36); }
+    if (pipe == null) return false;
+    var what = new byte[40]; what[0] = 1; pipe.CopyTo(what, 4); if (BluetoothGATTRegisterEvent(gatt, 0, what, changed, IntPtr.Zero, out reg, 0) != 0) { reg = IntPtr.Zero; return false; }
+    var ds = new byte[32 * 8]; if (BluetoothGATTGetDescriptors(gatt, pipe, 8, ds, out n, 0) != 0) return false;
+    for (int i = 0; i < n; i++) if (BitConverter.ToInt32(ds, 32 * i + 4) == 2) { var d = new byte[32]; Array.Copy(ds, 32 * i, d, 0, 32); var v = new byte[80]; v[0] = 2; Array.Copy(d, 8, v, 4, 20); v[24] = 1; return BluetoothGATTSetDescriptorValue(gatt, d, v, 0) == 0; }
+    return false;
+  }
+  static void CloseGatt() { if (reg != IntPtr.Zero) BluetoothGATTUnregisterEvent(reg, 0); reg = IntPtr.Zero; if (gatt != null) gatt.Close(); gatt = null; }
+  static byte[] TalkGatt(byte[] ask, int tries) {
+    for (int t = 0; t < tries; t++) {
+      lock (parts) { tag = tag + 1 & 3; parts.Clear(); }
+      var v = new byte[36]; v[0] = 32; v[4] = (byte)(tag << 6 | ask.Length); ask.CopyTo(v, 5); var f = new byte[ask.Length + 1]; Array.Copy(v, 4, f, 0, f.Length); int c = Crc(f, f.Length); v[5 + ask.Length] = (byte)(c >> 8); v[6 + ask.Length] = (byte)c;
+      if (Air != null) { var x = new byte[32]; Array.Copy(v, 4, x, 0, 32); Air(x); } else if (BluetoothGATTSetCharacteristicValue(gatt, pipe, v, 0, 0) != 0) { gone = true; throw new Fail("lost"); }
+      lock (parts) for (int seen = 0; ; ) {
+        byte[] p; int need = parts.TryGetValue(0, out p) ? (p[1] + 3 + 30) / 31 : 99, have = 0; while (have < need && parts.ContainsKey(have)) have++;
+        if (have == need) {
+          var a = new byte[31 * need]; for (int i = 0; i < need; i++) Array.Copy(parts[i], 1, a, 31 * i, 31); if (Crc(a, a[0] + 3) != 0) break;
+          var o = new byte[a[0]]; Array.Copy(a, 1, o, 0, o.Length); return o; }
+        int was = parts.Count; if (!Monitor.Wait(parts, was == 0 ? 1500 : 500) && parts.Count == was) break; seen++; if (seen > 200) break;
+      }
+    }
+    throw new Fail("silent");
+  }
+
+  static void Close() { CloseGatt(); if (input != null) try { input.Close(); } catch {} if (leds != null) leds.Close(); input = null; leds = null; cache = null; gap = 0; most = 192; }
   static bool Hello() { byte[] a = Talk(new byte[] { 0xb1, 0 }, 3); return a.Length == 4 && a[0] == 0x4d && a[1] == 0x36 && a[2] == 0x30; }
   // For tests/bluetooth.test.mjs: a stand-in for the keyboard takes the LED values and puts its usages into the queue.
   public static Action<int> Wire; public static void Usage(ushort u) { lock (got) { got.Enqueue(u); Monitor.Pulse(got); } }
   static void Open() {
     if (Wire != null) { if (!wired) { wired = true; Hello(); } return; }
-    if (leds != null && !gone) return;
-    Close(); bool seen = false; var hid = Paths(HID);
+    if (Air != null) { if (!wired) { wired = true; Hello(); } return; }
+    if ((leds != null || gatt != null) && !gone) return;
+    Close(); bool seen = false;
+    foreach (string p in Paths(FFE0)) if (p.Contains("0c45_pid&fefe")) { seen = true; gone = false; try { if (OpenGatt(p) && Hello()) return; } catch (Fail) {} Close(); }
+    var hid = Paths(HID);
     foreach (string k in Paths(KBD)) {
       string u = Unit(k); if (u == null) continue; seen = true;
       foreach (string p in hid) {
@@ -89,6 +138,7 @@ public static class M60 {
   static void Restore() { dirty = false; Leds((GetKeyState(0x91) & 1) | (GetKeyState(0x90) & 1) << 1 | (GetKeyState(0x14) & 1) << 2); }
 
   static byte[] Talk(byte[] ask, int tries) {
+    if (gatt != null || Air != null) return TalkGatt(ask, tries);
     for (int t = 0; t < tries; t++) {
       tag = tag + 1 & 3; lock (got) got.Clear();
       var f = new byte[ask.Length + 3]; f[0] = (byte)(tag << 6 | ask.Length); ask.CopyTo(f, 1); int c = Crc(f, ask.Length + 1); f[ask.Length + 1] = (byte)(c >> 8); f[ask.Length + 2] = (byte)c;
@@ -144,7 +194,7 @@ public static class M60 {
   static void Idle() { while (true) { Thread.Sleep(100); if (dirty && (DateTime.UtcNow - lastUse).TotalMilliseconds > 400 && Monitor.TryEnter(gate)) try { if (dirty && (leds != null || Wire != null)) Restore(); } catch (Fail) { } finally { Monitor.Exit(gate); }
     if (!dirty && (DateTime.UtcNow - lastCall).TotalMinutes > 15) Environment.Exit(0); } }
 
-  public const int PORT = 18088;
+  public static int PORT = 18088;                                                 // the tests take another one
   public static void Serve() {
     var l = new TcpListener(IPAddress.Loopback, PORT); l.ExclusiveAddressUse = true; l.Start(); var i = new Thread(Idle); i.IsBackground = true; i.Start();
     while (true) { var c = l.AcceptTcpClient(); ThreadPool.QueueUserWorkItem(delegate { try { using (c) One(c); } catch {} }); }
@@ -158,7 +208,7 @@ public static class M60 {
     bool ok = host == "127.0.0.1:" + PORT && origin == "https://kida7.github.io"; if (ok) lastCall = DateTime.UtcNow;
     string status = "403 Forbidden", body = "";
     if (ok && lines[0].StartsWith("OPTIONS ")) status = "204 No Content";
-    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 1"; }
+    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 2"; }
     else if (ok && lines[0].StartsWith("POST /ask ") && size == 64) {
       var t = new byte[64]; int a = 0, r; while (a < 64 && (r = s.Read(t, a, 64 - a)) > 0) a += r;
       try { var q = new byte[32]; for (int j = 0; j < 32; j++) q[j] = Convert.ToByte(Encoding.ASCII.GetString(t, j * 2, 2), 16); body = BitConverter.ToString(Ask(q)).Replace("-", ""); status = "200 OK"; }
@@ -186,7 +236,7 @@ try {
   Set-ItemProperty $k '(default)' "URL:$name"; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty "$k\Application" ApplicationName $name; Set-ItemProperty "$k\shell\open" FriendlyAppName $name
   Set-ItemProperty "$k\shell\open\command" '(default)' $run
   $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\M60Bluetooth'; [void](New-Item -Force $k)
-  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '1'
+  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '2'
   Set-ItemProperty $k UninstallString "`"$env:SystemRoot\System32\cmd.exe`" /d /c call `"$file`" uninstall"; Set-ItemProperty $k NoModify 1 -Type DWord; Set-ItemProperty $k NoRepair 1 -Type DWord
   Start-Process 'm60-bluetooth:start'
   Write-Host 'Da cai xong. Quay lai trang cai dat, trang se tu ket noi. Tu lan sau chi can bam "Bluetooth".'
