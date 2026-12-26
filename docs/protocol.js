@@ -51,8 +51,8 @@ export class Keyboard {
     if (!w || d[0] !== 0x55 || d[1] !== w.cmd || d[2] !== w.len || (d[3] | d[4] << 8) !== w.addr) return;
     this.waiting = null; w.done(w.len ? d.slice(8, 8 + w.len) : d.slice(8));
   }
-  async #exchange(cmd, addr, len, last, payload, tries = this.tries) {
-    const { report, gap, timeout } = this.link;
+  async #exchange(cmd, addr, len, last, payload, tries = this.tries, hurry = 0) {
+    const { report, gap } = this.link, timeout = hurry && gap > 1 ? hurry : this.link.timeout;        // hurry: a lost answer is not worth waiting for
     const out = new Uint8Array(report);
     out.set([0xaa, cmd, len, addr & 255, addr >> 8, 0, last ? 1 : 0, 0]);
     if (payload) out.set(payload, 8);
@@ -83,7 +83,7 @@ export class Keyboard {
   get measures() { return !!this.link.live || this.device.version >= 4 && this.revision >= 9 || (this.revision >= 9 && (this.device.version ?? 3) >= 3); }                  // version: docs/bluetooth.js
   /** Live key travel over 2.4G and Bluetooth: what the keys did since the last question, oldest first. ago: ms. It stops by itself 2 s after the
    *  last question (tools/patch_travel.py). */
-  travel() { return this.#serial(async () => parseSamples(await this.#exchange(0x19, 0, this.link.gap ? 24 : 0, true, null, 2))); }
+  travel() { return this.#serial(async () => parseSamples(await this.#exchange(0x19, 0, this.link.gap ? 24 : 0, true, null, this.link.gap && this.tries > 1 ? 4 : 2, 80))); }
   /** The same over USB: only flips a flag in RAM (checked in tests/emulate_travel.py); keys report while they are pressed. */
   stream(on) { return this.#serial(() => this.#exchange(on ? 0x66 : 0x67, 0, 0, false, null, 2)); }
 
@@ -178,7 +178,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 9;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 10;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],
@@ -263,8 +263,9 @@ export function parseTravel(d) {
 
 /** count, now, then 3 bytes each: key id (bit 7 = bit 8 of the depth), depth in 0.01 mm, time; times in 4 ms, modulo 256. Depth 0: released. */
 export function parseSamples(d) {
-  return Array.from({ length: Math.min(d[0], Math.floor((d.length - 2) / 3)) }, (_, i) => { const [a, b, at] = d.slice(2 + 3 * i, 5 + 3 * i); return { id: a & 127, depth: b | a >> 7 << 8, ago: (d[1] - at & 255) * 4 }; })
+  const list = Array.from({ length: Math.min(d[0], Math.floor((d.length - 2) / 3)) }, (_, i) => { const [a, b, at] = d.slice(2 + 3 * i, 5 + 3 * i); return { id: a & 127, depth: b | a >> 7 << 8, ago: (d[1] - at & 255) * 4 }; })
     .filter((s) => keyById.has(s.id) && s.depth <= 500);
+  return Object.assign(list, { clock: d[1] * 4 });                         // the keyboard's time, modulo 1024 ms
 }
 
 // ---- moving functions between keys ------------------------------------------

@@ -6,6 +6,7 @@ import { W, place as spot, put } from "./photo.js";
 import * as F from "./flash.js";
 import * as A from "./air.js";
 import * as B from "./bluetooth.js";
+import { Steady } from "./steady.js";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter((k) => k !== null && k !== undefined && k !== false)); return n; };
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
@@ -574,12 +575,14 @@ async function syncStream() {
 }
 /** Keeps the line free while something else is sent. */
 async function quiet() { if (streaming && pushes(kb)) await kb.stream(false); streaming = false; }
-/** Over 2.4G and Bluetooth the page keeps asking. The samples carry their time, so the curve is right although they come in bunches. */
+/** Over 2.4G and Bluetooth the page keeps asking. The samples carry their time, so the curve is right although they come in bunches (steady.js). */
+let steady = null;
 async function fetchTravel(from) {
-  let bad = 0, last = performance.now(); const on = () => from === kb && kb.device.opened && !busy && !demo && wantsLive();
-  while (on() && bad < 2 && performance.now() - last < 300000) {                                 // asking keeps the keyboard awake, so not for ever
-    try { const l = await from.travel(), now = performance.now(); if (!on()) break; streaming = true; bad = 0; if (l.length) last = now; for (const s of l) feed(s, now - s.ago); await new Promise((r) => setTimeout(r, 10)); }
-    catch (e) { if (!bad++) log("log_live", { why: why(e) }); await new Promise((r) => setTimeout(r, 500)); }
+  steady = new Steady();
+  let bad = 0, last = performance.now(), heard = last; const quietFor = () => performance.now() - heard, on = () => from === kb && kb.device.opened && !busy && !demo && wantsLive();
+  while (on() && (bad < 2 || quietFor() < 6000) && performance.now() - last < 300000) {                                 // asking keeps the keyboard awake, so not for ever
+    try { const l = await from.travel(), now = performance.now(); if (!on()) break; streaming = true; bad = 0; heard = now; if (l.length) last = now; steady.add(l, l.clock, now); await new Promise((r) => setTimeout(r, 10)); }
+    catch (e) { if (!bad++) log("log_live", { why: why(e) }); await new Promise((r) => setTimeout(r, 200)); }
   }
   if (from === kb) { streaming = false; if (bad > 1 && wayNow() === "air") gone(); else if (bad) setTimeout(check); }
 }
@@ -593,6 +596,7 @@ function feed({ id, depth }, now = performance.now()) {
 function release(p) { p.end = p.at; p.depth = 0; p.points.push([p.at, 0]); recent.unshift({ id: p.id, peak: p.peak, ms: Math.round(p.end - p.start) }); recent.length = Math.min(recent.length, 8); drawRecent(); }
 function tick(now) {
   ticking = 0; if (!wantsLive()) return;
+  if (steady) for (const s of steady.due(now)) feed(s, s.at);
   if (sim) { sim.depth = Math.max(0, Math.min(TRAVEL, sim.depth + (sim.down ? 2 : -2) * Math.min(100, now - (sim.at ?? now - 16)))); sim.at = now; if (sim.depth) feed(sim, now); else { const p = presses.get(sim.id); if (p && !p.end) { p.at = now; release(p); } sim = null; } }
   for (const p of presses.values()) if (!p.end && now - p.at > GONE) release(p);
   for (const [id, p] of presses) {

@@ -242,7 +242,7 @@ public static class M60 {
     public byte[] Ask(byte[] q) {
       int cmd = q[1]; if (q[0] != 0xaa || q[2] > 24 || !(cmd >= 0x10 && cmd <= 0x19 || cmd >= 0x21 && cmd <= 0x28 || cmd >= 0x40 && cmd <= 0x45)) throw new FormatException();
       if (cmd == 0x19 && way == "usb") return Travel(q);
-      byte[] a; if (cmd == 0x45) { a = (byte[])q.Clone(); a[0] = 0x55; try { Talk(q, 1, wait); } catch (Fail) {} } else a = Talk(q, cmd == 0x19 ? 2 : 5, wait);
+      byte[] a; if (cmd == 0x45) { a = (byte[])q.Clone(); a[0] = 0x55; try { Talk(q, 1, wait); } catch (Fail) {} } else a = cmd == 0x19 ? Talk(q, 4, 80) : Talk(q, 5, wait);                    // live travel: a lost answer is not worth waiting for
       var o = new byte[32]; Array.Copy(a, o, 32); return o;
     }
     // Over the cable the keyboard sends by itself. Here it becomes what tools/patch_travel.py gives over the other links, so the page needs one way only.
