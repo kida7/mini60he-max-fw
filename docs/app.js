@@ -64,7 +64,7 @@ async function connect(device) {
   busy = true; off = false; bar();
   try {
     if (kb) await kb.close().catch(() => {});
-    kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; await kb.open();
+    kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; reading = true; bar(); await kb.open();
     status("reading");
     info = P.parseInfo(await kb.read("info")); info.fw = await kb.firmware(); info.revision = kb.revision;
     const fresh = {}; for (const n of P.EDITABLE) fresh[n] = await load(n);
@@ -73,46 +73,67 @@ async function connect(device) {
     past = []; future = []; lost = false; settle(); ready(); render();
     log("log_read", { link: kb.link.name, n: kb.retries });
   } catch (e) { if (saved && !demo) lost = true; status(e.code || "err_silent", e.vars); if (!e.code) $("status").textContent = e.message; }
-  finally { busy = false; bar(); syncStream(); }
+  finally { busy = reading = false; bar(); syncStream(); }
   if (page === "fw") render();                                            // its buttons were drawn while busy
   if (saved && !demo && kb?.device.opened) await putBack();
 }
 /** Does the keyboard answer on this device? The dongle may be plugged in while the switch is on Bluetooth. Throws the reason if not. */
 async function answers(device) { const k = new P.Keyboard(device); try { await k.open(); await k.read("info", 2); return device; } finally { await k.close().catch(() => {}); } }
 /** Among the devices the user allowed before: the cable first, then the dongle. */
-let probe = null;
+let reading = false, probe = null;
 const allowed = () => probe ??= firstAnswering().finally(() => { probe = null; });
 async function firstAnswering() {
   const l = (await navigator.hid?.getDevices() ?? []).filter(P.linkFor).sort((a, b) => !!P.linkFor(b).live - !!P.linkFor(a).live);
   for (const d of l) try { return await answers(d); } catch { /* the next one */ }
   return null;
 }
-/** Bluetooth, through its program (docs/bluetooth.js). launch: start the program if it does not run. Remembers only that this computer has it. */
+/** The program on this computer (docs/bluetooth.js): Bluetooth, and from version 4 on all three links. launch: start it if it does not run. Remembers only
+ *  that this computer has it. */
 const hasProgram = () => store.get("bluetooth-program") === "1";
-async function overBluetooth(launch) {
+let program = 0;                                                         // its version while it runs
+async function throughProgram(launch) {
   if (!B.supported()) return { why: "" };
-  let there = await B.running(500); if (!there && launch) { B.launch(); status("bt_open"); there = await B.arrives(hasProgram() ? 12000 : 5000); }
-  if (!there) return { why: "bt_helper" };
-  store.set("bluetooth-program", "1"); $("bthelp").hidden = true; status("looking");
-  try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
+  program = await B.running(500); if (!program && launch) { B.launch(); status("bt_open"); if (await B.arrives(hasProgram() ? 12000 : 5000)) program = await B.running(1000); }
+  if (!program) return { why: "bt_helper" };
+  store.set("bluetooth-program", "1"); if (program < B.NEWEST) setUp(); else $("bthelp").hidden = true; status("looking");
+  if (program < B.NEWEST) try { return { device: await answers(new B.BluetoothKeyboard()) }; } catch (e) { return { why: e.code || "bt_silent" }; }
+  for (let n = 0; n < 15; n++) { const way = await B.where().catch(() => ""); if (way) return { device: new B.BluetoothKeyboard(undefined, way) }; await new Promise((r) => setTimeout(r, 300)); }
+  return { why: "bt_none" };
 }
+/** The program says where the keyboard is, so the page goes there as soon as it was switched or plugged in. */
+let following = false, nowhere = 0;
+async function follow() {
+  if (following || program < B.NEWEST || busy || demo || off || flashing() || document.hidden) return;
+  following = true; let way = "";
+  try { way = await B.where(); } catch { program = await B.running(1000); } finally { following = false; }
+  if (busy || demo || off || flashing()) return;
+  nowhere = way ? 0 : nowhere + 1;
+  if (way && (!saved || !kb || lost || B.wayOf(kb.link) !== way)) return connect(new B.BluetoothKeyboard(undefined, way));
+  if (nowhere > 2 && saved && !lost) { lost = true; streaming = null; status("lost"); bar(); }
+}
+setInterval(follow, 500); setInterval(() => { if (program && document.hidden) B.running(3000); }, 300000);      // it ends 15 minutes after the last question
 /** The one button: cable, dongle or Bluetooth, whichever the keyboard answers on. The browser only asks when it has to: for a cable or dongle it
  *  was never allowed to use. */
 const canConnect = !!navigator.hid || B.supported();
 let chooseFirst = false;
-async function search() {
-  if (busy) return; if (lost && saved) return reconnect(); if (kb?.device.opened) return connect(kb.device);
+async function search(direct) {
+  if (busy) return; if (lost && saved && !direct) return reconnect(); if (kb?.device.opened && !lost) return connect(kb.device);
   off = false; busy = true; bar(); status("looking"); let device, bt = {};
   try {
+    program = hasProgram() ? await B.running(300) : 0; const old = program && program < B.NEWEST;
+    if (hasProgram() && !old) { bt = await throughProgram(true); if (bt.device || program >= B.NEWEST) { device = bt.device; return; } }
     const choose = async () => { try { return (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { return null; } };   // refused when the click is too long ago
     device = await allowed();
     if (!device && chooseFirst) device = await choose();
-    if (!device) { bt = await overBluetooth(hasProgram()); device = bt.device; }
+    if (!device && !hasProgram()) { bt = await throughProgram(false); device = bt.device; }
     if (!device && !chooseFirst) device = await choose();
-    if (!device && bt.why === "bt_helper") { bt = await overBluetooth(true); device = bt.device; }
-  } finally { busy = false; bar(); }
-  chooseFirst = !device && bt.why !== "bt_helper"; if (device) return connect(device);
-  status(!bt.why || bt.why === "bt_none" ? "looked" : bt.why); if (bt.why === "bt_helper") setUp();
+    if (!device && old) { bt = await throughProgram(false); device = bt.device; }
+    if (!device && bt.why === "bt_helper") { bt = await throughProgram(true); device = bt.device; }
+  } finally { busy = false; bar(); finish(device, bt.why); }
+}
+function finish(device, why) {
+  chooseFirst = !device && why !== "bt_helper"; if (device) return connect(device);
+  status(!why || why === "bt_none" ? "looked" : why); if (why === "bt_helper") setUp();
 }
 /** The keyboard was moved to another link, or sleeps. While the page is shown it asks every few seconds whether the keyboard still answers; if not, it
  *  looks on every link it may use and goes on there, with the unsaved changes. The question is one that does not keep the keyboard awake. */
@@ -121,16 +142,16 @@ const isBluetooth = () => kb?.link.name === "Bluetooth";
 const alive = () => (isBluetooth() && kb.measures ? kb.travel() : kb.read("info", 2)).then(() => true, () => false);
 async function check() {
   const idle = () => !busy && !demo && !off && !!saved && !!kb && !flashing();
-  if (checking || !idle() || document.hidden) return;
+  if (checking || !idle() || document.hidden || program >= B.NEWEST) return;
   checking = true; let device = null;
   try {
     if (!lost) {
-      const from = kb; if (kb.device.opened && ((streaming && !kb.link.live) || await alive() || (idle() && await alive()))) return;
+      const from = kb; if (kb.device.opened && ((streaming && !pushes(kb)) || await alive() || (idle() && await alive()))) return;
       if (from !== kb || !idle()) return;
-      lost = true; streaming = null; status("lost"); bar();
+      lost = true; streaming = null; status("lost"); bar(); if (B.supported()) setUp();
     }
     device = await allowed();
-    if (!device && hasProgram() && lost && Date.now() - lastTry > 10000) { if (await B.running(500)) device = await answers(new B.BluetoothKeyboard()).catch(() => null); lastTry = Date.now(); }
+    if (!device && hasProgram() && lost && Date.now() - lastTry > 10000) { if ((program = await B.running(500)) && program < B.NEWEST) device = await answers(new B.BluetoothKeyboard()).catch(() => null); lastTry = Date.now(); }
   } finally { checking = false; }
   if (device && lost && idle()) await connect(device);
 }
@@ -138,19 +159,17 @@ setInterval(check, 4000);
 addEventListener("keydown", () => { if (lost) { lastTry = 0; check(); } });                       // it may just have woken up
 /** The button while the keyboard is lost: check() tries all that needs no question, so what is left is a device to allow, or a program to start. */
 async function reconnect() {
-  if (isBluetooth() || !hasProgram() || await B.running(300)) {
-    let device; try { device = (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { /* cancelled */ }
-    await probe; if (!lost) return; if (device) return connect(device);
-  }
-  if (hasProgram() && !await B.running(500)) { B.launch(); status("bt_open"); await B.arrives(12000); if (lost && say[0] === "bt_open") status("lost"); }
+  if (hasProgram()) { program = await B.running(300); if (program >= B.NEWEST || !program) return search(true); }
+  let device; try { device = (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { /* cancelled */ }
+  await probe; if (!lost) return; if (device) return connect(device);
   lastTry = 0; check();
 }
 /** Shows how to install the program and connects as soon as it runs. */
 let watching = false;
 async function setUp() {
   const box = $("bthelp"); box.hidden = false; box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
-  const over = () => box.hidden || !!saved, found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over }); watching = false;
-  if (found && !over() && !busy) search();
+  const over = () => box.hidden, found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over, least: B.NEWEST }); watching = false;
+  if (found && !box.hidden) { program = await B.running(3000); store.set("bluetooth-program", "1"); box.hidden = true; off = false; follow(); }
 }
 /** Lets the keyboard go; the page then waits for the user instead of connecting by itself. */
 let off = false, shown = false;
@@ -500,16 +519,18 @@ function rtPage() {
 let streaming = null, syncing = false, sim = null, focus = null, recent = [], trace = [], ticking = 0;   // trace: recent presses of the key being shown
 const presses = new Map(), WINDOW = 5000, GONE = 300;                    // the firmware goes quiet when a key is released
 const wantsLive = () => !!saved && (isRt() || isLive()) && !document.hidden;
+/** Over the cable the keyboard sends by itself, but not through the program. */
+const pushes = (k) => k.link.live && !k.link.asks;
 /** Switches the stream on or off to match the page. After connecting the state is unknown, so it is always sent once. */
 async function syncStream() {
   if (wantsLive() && !ticking) ticking = requestAnimationFrame(tick);
   if (syncing || busy || demo || lost || !kb?.device.opened || !kb.measures) return;
-  syncing = true; if (!kb.link.live) return fetchTravel(kb).finally(() => { syncing = false; });
+  syncing = true; if (!pushes(kb)) return fetchTravel(kb).finally(() => { syncing = false; });
   try { while (kb.device.opened && !busy && streaming !== wantsLive()) { const on = wantsLive(); await kb.stream(on); streaming = on; } }
   catch (e) { log("log_live", { why: why(e) }); } finally { syncing = false; }
 }
 /** Keeps the line free while something else is sent. */
-async function quiet() { if (streaming && kb.link.live) await kb.stream(false); streaming = false; }
+async function quiet() { if (streaming && pushes(kb)) await kb.stream(false); streaming = false; }
 /** Over 2.4G and Bluetooth the page keeps asking. The samples carry their time, so the curve is right although they come in bunches. */
 async function fetchTravel(from) {
   let bad = 0, last = performance.now(); const on = () => from === kb && kb.device.opened && !busy && !demo && wantsLive();
@@ -570,7 +591,7 @@ function livePage() {
       el("table", {}, el("thead", {}, el("tr", {}, ...["slot_key", "live_deep", "live_time"].map((k) => el("th", {}, t(k))))), el("tbody", { id: "recent" })))];
 }
 document.addEventListener("visibilitychange", syncStream); for (const type of ["keydown", "pointerdown"]) addEventListener(type, syncStream);     // it may have stopped asking
-addEventListener("pagehide", () => { if (streaming && kb?.link.live && kb?.device.opened) kb.stream(false).catch(() => {}); });
+addEventListener("pagehide", () => { if (streaming && kb && pushes(kb) && kb.device.opened) kb.stream(false).catch(() => {}); });
 // While measuring, keys must not scroll the page or press buttons.
 addEventListener("keydown", (e) => { if (isLive() && streaming && !e.ctrlKey && !e.altKey && !e.metaKey) e.preventDefault(); });
 
@@ -695,7 +716,7 @@ async function update(image) {
     await quiet();
     if (await A.send(kb, image, phase)) {
       sent = true; phase("start"); await A.restart(kb);
-      if (on.link.live) { await kb.close().catch(() => {}); saved = draft = info = kb = null; past = []; future = []; }              // over USB it comes back as a new connection
+      if (pushes(on)) { await kb.close().catch(() => {}); saved = draft = info = kb = null; past = []; future = []; }              // over USB it comes back as a new connection
       else await A.check(kb, image);
     }
     phase("done", 1); busy = false; status("fw_done"); render(); if (kb) await connect(kb.device); else later();
@@ -713,7 +734,7 @@ async function write(device) {
 }
 function failed(e, erased = false) { job = { ...job, phase: "failed", erased, why: e.code || e.message }; busy = false; status("fw_failed"); render(); }
 /** The keyboard starts again after an update. If the browser still allows it, connect by itself. */
-async function later() { for (let n = 0; n < 10 && !saved && !busy; n++) { await new Promise((r) => setTimeout(r, 1000)); const d = (await navigator.hid.getDevices()).find((x) => P.linkFor(x)?.live); if (d && !saved && !busy) await connect(d); } }
+async function later() { for (let n = 0; n < 10 && !saved && !busy; n++) { await new Promise((r) => setTimeout(r, 1000)); if (hasProgram() && !program) program = await B.running(500); const d = (await navigator.hid.getDevices()).find((x) => P.linkFor(x)?.live); if (d && !saved && !busy) await connect(d); } }
 async function putBack() {
   if (!carry) return;
   const b = P.fromBackup(carry); carry = null; edit("", () => { draft = { ...draft, ...b }; });
@@ -731,14 +752,14 @@ function fwPage() {
     if (!file.files[0]) return; const image = F.findImage(new Uint8Array(await file.files[0].arrayBuffer())); if (!image) return status("fw_file");
     chosen = { name: file.files[0].name, image }; render();
   } });
-  const result = job?.phase === "done" ? card(el("h2", {}, t("fw_done")), help(t(saved ? (job.restored ? "fw_restored" : "fw_running") : carry ? "fw_reconnect_restore" : "fw_reconnect")), !saved && el("div", { className: "row" }, btn(t("connect"), search, { className: "main" })))
+  const result = job?.phase === "done" ? card(el("h2", {}, t("fw_done")), help(t(saved ? (job.restored ? "fw_restored" : "fw_running") : carry ? "fw_reconnect_restore" : "fw_reconnect")), !saved && el("div", { className: "row" }, btn(t("connect"), () => search(), { className: "main" })))
     : job?.phase === "failed" ? card(el("h2", {}, t("fw_failed")), help(LANGS.en[job.why] ? t(job.why) : job.why, "warn"), help(t(job.restarted ? "fw_failed_restarted" : job.erased ? "fw_failed_erased" : "fw_failed_safe"))) : null;
   const why = demo ? "fw_need_real" : !open ? "fw_need_connect" : dirty().length ? "fw_need_save" : "";
   const main = card(el("h2", {}, t("nav_fw")),
     el("div", { className: "stats" }, line("fw_now", info?.fw ? running() : t("fw_unknown")), line("fw_latest", latest ? t("fw_name", { base: latest.base, n: latest.revision }) : latestError ? "–" : "…")),
     latestError && el("div", { className: "row" }, help(t(latestError), "warn"), btn(t("retry"), () => { latestError = ""; render(); })),
     why && help(t(why), "warn"), info?.fw === "new" && help(t("fw_up_to_date")),
-    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), search, { disabled: busy || !canConnect })),
+    el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), () => search(), { disabled: busy || !canConnect })),
     help(t("fw_keeps")), help(t("fw_risk"), "warn"));
   const own = card(el("h2", {}, t("fw_own")), help(t("fw_own_help")), el("div", { className: "row" }, btn(t("fw_choose"), () => file.click()), file, chosen && btn(t("fw_write_file", { name: chosen.name }), () => A.fits(chosen.image) ? update(chosen.image) : install(chosen.image), { disabled: wait || (!usb && !A.fits(chosen.image)) })), chosen && !usb && !A.fits(chosen.image) && help(t("fw_need_usb"), "warn"));
   const stuck = card(el("h2", {}, t("fw_stuck")), help(t("fw_stuck_help")), el("div", { className: "row" },
@@ -770,8 +791,8 @@ function panel() {
 /** Which of the three links the page is on. The state is also in words, not only in the colour of the dot. */
 function drawVia() {
   if (!$("via")) return;                                                 // the browser still has an older index.html
-  const now = saved && !demo && kb ? kb.link.name : "", state = !now ? "" : lost ? "gone" : "on";
-  const key = state === "on" ? "via_on" : state ? "via_gone" : "";
+  const now = (saved || reading) && !demo && kb ? kb.link.name : "", state = reading ? "read" : !now ? "" : lost ? "gone" : "on";
+  const key = state && { on: "via_on", read: "via_read", gone: "via_gone" }[state];
   $("via").hidden = demo; $("via").className = state;
   $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now }))].filter(Boolean));
 }
@@ -802,7 +823,7 @@ function render() {
 
 const langs = () => $("lang").replaceChildren(...Object.entries(LANGS).map(([k, v]) => toggleBtn({ vi: "VI", en: "EN", zh: "中文" }[k], k === lang, () => { lang = k; store.set("lang", lang); langs(); render(); say[0] ? status(...say) : 0; if (saved && !say[0]) ready(); }, ""))); langs();
 $("off").onclick = disconnect;
-$("connect").onclick = search; $("connect2").onclick = search; $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
+$("connect").onclick = $("connect2").onclick = () => search(); $("demo").onclick = () => { location.hash = format({ ...parse(location.hash), demo: true }); };
 $("save").onclick = save; $("undo").onclick = () => step(past, future); $("redo").onclick = () => step(future, past);
 $("discard").onclick = () => edit("", () => { draft = copy(saved); });
 addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && saved && e.target.type !== "search") { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); } });
@@ -814,7 +835,11 @@ let probing = false, again = false;                                      // agai
 async function known() {
   if (probing) again = true; if (busy || demo || off || saved) return;
   probing = busy = true; again = false; bar(); let device = null;
-  try { device = await allowed() ?? (hasProgram() && await B.running(500) ? (await overBluetooth(false)).device : null); } finally { probing = busy = false; bar(); }
+  try {
+    if (hasProgram()) program = await B.running(500);
+    if (program < B.NEWEST) device = await allowed();
+    if (!device && program) device = (await throughProgram(false)).device; else if (program) setUp();
+  } finally { probing = busy = false; bar(); }
   if (demo || off || saved) return;
   if (device) return connect(device); if (say[0] === "looking") status("idle"); if (page === "fw") render(); if (again) known();
 }

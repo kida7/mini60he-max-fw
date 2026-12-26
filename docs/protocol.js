@@ -24,6 +24,7 @@ export class KbError extends Error { constructor(code, vars = {}) { super(code);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function linkFor(device) {
+  if (device.link) return device.link;                                       // docs/bluetooth.js
   return LINKS.find((l) => l.vendorId === device.vendorId && l.productId === device.productId &&
     device.collections.some((c) => c.usagePage === l.usagePage && c.usage === l.usage)) || null;
 }
@@ -79,7 +80,7 @@ export class Keyboard {
   #serial(job) { const p = this.queue.then(job, job); this.queue = p.catch(() => {}); return p; }
 
   /** Can this link and this firmware measure? Over USB always, otherwise from patch 9 on. */
-  get measures() { return !!this.link.live || (this.revision >= 9 && (this.device.version ?? 3) >= 3); }                  // version: docs/bluetooth.js
+  get measures() { return !!this.link.live || this.device.version >= 4 && this.revision >= 9 || (this.revision >= 9 && (this.device.version ?? 3) >= 3); }                  // version: docs/bluetooth.js
   /** Live key travel over 2.4G and Bluetooth: what the keys did since the last question, oldest first. ago: ms. It stops by itself 2 s after the
    *  last question (tools/patch_travel.py). */
   travel() { return this.#serial(async () => parseSamples(await this.#exchange(0x19, 0, this.link.gap ? 24 : 0, true, null, 2))); }

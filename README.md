@@ -14,6 +14,8 @@ Cách này cần firmware V1.53 (gốc hoặc đã vá). Với bản khác, đ�
 
 ## Bluetooth
 
+Chương trình nhỏ trên Windows dùng cho cả ba đường, không chỉ Bluetooth: có nó, trang tự chuyển theo khi bạn đổi giữa dây, dongle và Bluetooth.
+
 Cần bản vá 5 trở lên, nạp một lần qua dây hoặc 2.4G, và một chương trình nhỏ trên Windows. Bấm **Kết nối** trên trang rồi làm theo hướng dẫn. Từ bản vá 8, cài đặt và cập nhật đi thẳng qua Bluetooth. Lần cập nhật từ bản vá 5–7 lên 8 mất vài phút. Nếu bàn phím không trả lời, gõ một phím để đánh thức nó.
 
 ## Rủi ro

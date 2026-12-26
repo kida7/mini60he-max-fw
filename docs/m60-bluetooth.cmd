@@ -98,7 +98,7 @@ public static class M60 {
   }
 
   static void Close() { CloseGatt(); if (input != null) try { input.Close(); } catch {} if (leds != null) leds.Close(); input = null; leds = null; cache = null; gap = 0; most = 192; }
-  static bool Hello() { byte[] a = Talk(new byte[] { 0xb1, 0 }, 3); return a.Length == 4 && a[0] == 0x4d && a[1] == 0x36 && a[2] == 0x30; }
+  static bool Hello(int tries = 3) { byte[] a = Talk(new byte[] { 0xb1, (byte)gap }, tries); return a.Length == 4 && a[0] == 0x4d && a[1] == 0x36 && a[2] == 0x30; }
   // For tests/bluetooth.test.mjs: a stand-in for the keyboard takes the LED values and puts its usages into the queue.
   public static Action<int> Wire; public static void Usage(ushort u) { lock (got) { got.Enqueue(u); Monitor.Pulse(got); } }
   static void Open() {
@@ -173,6 +173,7 @@ public static class M60 {
     for (int t = 0; ; t++) try { if (q[0] == 0xb0 && q[4] > most) q[4] = (byte)most; return Talk(q, 1); }
       catch (Fail e) { if (t == 7 || e.Message != "silent") throw; if (q[0] == 0xb0 && most > 24) most /= 2; if (t > 0 && gap < 40) { gap += 10; try { Talk(new byte[] { 0xb1, (byte)gap }, 2); } catch (Fail) {} } }  // answers get lost: ask for a slower pace
   }
+  static byte[] AskBt(byte[] q) { try { var r = Ask(q); heard = Now; return r; } catch (Fail e) { if (e.Message == "silent") gone = true; throw; } }   // opened again next time: it may have left and come back
   public static byte[] Ask(byte[] q) {
     lock (gate) {
       int cmd = q[1], n = q[2], at = q[3] | q[4] << 8; if (q[0] != 0xaa || n > 24) throw new FormatException();
@@ -191,13 +192,104 @@ public static class M60 {
       var r = Patient(s); if (cmd >> 4 != 2 && cmd != 0x42) Array.Copy(r, 0, o, 8, Math.Min(r.Length, 24)); return o;
     }
   }
+  // The cable and the dongle. The browser forgets that it may use them whenever they are unplugged (they have no serial number), this program needs no permission.
+  static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew(); static long Now { get { return clock.ElapsedMilliseconds; } }
+  public static Func<string, byte[], byte[]> Board;                               // for the tests: way, message -> reply
+  class Port {
+    readonly string way, id; readonly int usage, page, size, gap, wait; FileStream input, output; readonly object one = new object(), box = new object();
+    byte[] want, got; long last; public long Heard = -100000; bool streaming; long asked; readonly List<byte[]> samples = new List<byte[]>(); readonly Dictionary<int, long> down = new Dictionary<int, long>();
+    public Port(string way, string id, int page, int usage, int size, int gap, int wait) { this.way = way; this.id = id; this.page = page; this.usage = usage; this.size = size; this.gap = gap; this.wait = wait; }
+    void Open() {
+      if (Board != null || output != null) return;
+      foreach (string p in Paths(HID)) {
+        if (!p.Contains(id)) continue; var c = new ushort[32]; IntPtr pp;
+        using (var q = CreateFileW(p, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (q.IsInvalid || !HidD_GetPreparsedData(q, out pp)) continue; HidP_GetCaps(pp, c); HidD_FreePreparsedData(pp); }
+        if (c[0] != usage || c[1] != page) continue;
+        var r = CreateFileW(p, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero); var w = CreateFileW(p, 0x40000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        if (r.IsInvalid || w.IsInvalid) { r.Close(); w.Close(); continue; }
+        input = new FileStream(r, FileAccess.Read, 1, true); output = new FileStream(w, FileAccess.Write, 1, true); streaming = false; var me = input;
+        var t = new Thread(delegate() { var b = new byte[size + 1]; try { while (true) { int n = me.Read(b, 0, b.Length); if (n == 0) break; if (n == b.Length) { var d = new byte[size]; Array.Copy(b, 1, d, 0, size); Came(d); } } } catch {} if (input == me) Close(); });
+        t.IsBackground = true; t.Start(); return;
+      }
+      throw new Fail("none");
+    }
+    void Close() { var a = input; var b = output; input = null; output = null; streaming = false; try { if (a != null) a.Close(); } catch {} try { if (b != null) b.Close(); } catch {} }
+    void Came(byte[] d) {
+      if (d[0] == 0x55 && d[1] == 0xfb) {                                          // live travel: a message for each scan of a pressed key; one in 8 ms is enough
+        long t = Now, was; int v = d[10] | d[11] << 8; if (d[2] > 95 || v > 500) return;
+        lock (samples) { if (down.TryGetValue(d[2], out was) && t - was < 8) return; down[d[2]] = t; Add(d[2], v, t); } return;
+      }
+      lock (box) { if (want != null && d[0] == 0x55 && d[1] == want[1] && d[2] == want[2] && d[3] == want[3] && d[4] == want[4]) { got = d; Monitor.Pulse(box); } }
+    }
+    void Add(int key, int depth, long t) { samples.Add(new byte[] { (byte)(key | depth >> 8 << 7), (byte)depth, (byte)(t >> 2) }); if (samples.Count > 250) samples.RemoveAt(0); }
+    byte[] Talk(byte[] q, int tries, int ms) {
+      lock (one) {
+        Open(); if (Board != null) { var x = Board(way, q); if (x == null) throw new Fail("silent"); Heard = Now; return x; }
+        var o = new byte[size + 1]; Array.Copy(q, 0, o, 1, 32);
+        for (int t = 0; t < tries; t++) {
+          long rest = last + gap * (t + 1) - Now; if (rest > 0) Thread.Sleep((int)rest);
+          lock (box) { want = q; got = null; }
+          var f = output; if (f == null) throw new Fail("lost");
+          try { var w = f.BeginWrite(o, 0, o.Length, null, null); if (!w.AsyncWaitHandle.WaitOne(500)) { Close(); throw new Fail("silent"); } f.EndWrite(w); } catch (IOException) { Close(); throw new Fail("lost"); } catch (ObjectDisposedException) { throw new Fail("lost"); }
+          byte[] a; lock (box) { for (long end = Now + ms; got == null && output != null && Now < end; ) Monitor.Wait(box, (int)Math.Max(1, Math.Min(100, end - Now))); a = got; want = null; } last = Now;
+          if (a != null) { Heard = last; return a; }
+        }
+        throw new Fail("silent");
+      }
+    }
+    static byte[] Message(int cmd, int n) { var q = new byte[32]; q[0] = 0xaa; q[1] = (byte)cmd; q[2] = (byte)n; q[6] = 1; return q; }
+    public bool Probe() { try { Talk(Message(0x10, 24), 1, way == "usb" ? 250 : 500); return true; } catch (Fail) { return false; } }
+    public byte[] Ask(byte[] q) {
+      int cmd = q[1]; if (q[0] != 0xaa || q[2] > 24 || !(cmd >= 0x10 && cmd <= 0x19 || cmd >= 0x21 && cmd <= 0x28 || cmd >= 0x40 && cmd <= 0x45)) throw new FormatException();
+      if (cmd == 0x19 && way == "usb") return Travel(q);
+      byte[] a; if (cmd == 0x45) { a = (byte[])q.Clone(); a[0] = 0x55; try { Talk(q, 1, wait); } catch (Fail) {} } else a = Talk(q, cmd == 0x19 ? 2 : 5, wait);
+      var o = new byte[32]; Array.Copy(a, o, 32); return o;
+    }
+    // Over the cable the keyboard sends by itself. Here it becomes what tools/patch_travel.py gives over the other links, so the page needs one way only.
+    byte[] Travel(byte[] q) {
+      asked = Now; if (!streaming) { lock (samples) { samples.Clear(); down.Clear(); } Talk(Message(0x66, 0), 2, wait); streaming = true; }
+      lock (samples) {
+        long t = Now; foreach (int k in new List<int>(down.Keys)) if (t - down[k] > 30) { Add(k, 0, down[k] + 8); down.Remove(k); }
+        int n = Math.Min(62, samples.Count); samples.RemoveRange(0, samples.Count - n); var o = new byte[10 + 3 * n]; Array.Copy(q, o, 8); o[0] = 0x55; o[8] = (byte)n; o[9] = (byte)(t >> 2);
+        for (int i = 0; i < n; i++) samples[i].CopyTo(o, 10 + 3 * i); samples.Clear(); return o;
+      }
+    }
+    public void Tick() { if (streaming && Now - asked > 2000) { streaming = false; try { Talk(Message(0x67, 0), 2, wait); } catch (Fail) {} } }
+  }
+  static readonly Port usb = new Port("usb", "vid_0c45&pid_80a1", 0xff68, 0x61, 64, 0, 600), air = new Port("air", "vid_0c45&pid_fefc", 0xff80, 1, 32, 28, 900);
+
+  // Which link is the keyboard on? Asked only while the page wants to know, first the link it was on, then all three at once.
+  static string at = ""; static long wanted = -100000, heard = -100000, slow = -100000; static readonly Dictionary<string, bool> probing = new Dictionary<string, bool>();
+  static bool ProbeBt() {
+    if (!Monitor.TryEnter(gate)) return at == "bt";                              // it is being talked to
+    try {
+      if (Wire == null && Air == null && (gone || (gatt == null && leds == null))) {
+        Close(); bool seen = false, ok = false;
+        foreach (string p in Paths(FFE0)) if (p.Contains("0c45_pid&fefe")) { seen = true; gone = false; if (OpenGatt(p) && Hello(1)) { ok = true; break; } Close(); }
+        if (!ok && seen && Now - slow > 20000) { slow = Now; Open(); ok = true; }     // patch 5 to 7, through the lock LEDs: seldom, as they blink
+        if (!ok) return false;
+      } else { if (Air != null && !wired) Open(); if (!Hello(1)) return false; }
+      heard = Now; return true;
+    } catch (Fail) { gone = true; return false; } finally { Monitor.Exit(gate); }
+  }
+  static bool Probe(string w) { return w == "bt" ? ProbeBt() : (w == "usb" ? usb : air).Probe(); }
+  static void Watch() {
+    while (true) {
+      Thread.Sleep(200); string on = at; if (Now - wanted > 5000) continue;
+      if (on != "") { long h = on == "bt" ? heard : (on == "usb" ? usb : air).Heard; if (Now - h < 700 || Probe(on) || Probe(on)) continue; at = ""; }
+      foreach (string x in new[] { "usb", "air", "bt" }) {
+        string w = x; lock (probing) { if (probing.ContainsKey(w)) continue; probing[w] = true; }
+        var t = new Thread(delegate() { try { if (Probe(w)) lock (probing) if (at == "") at = w; } catch {} finally { lock (probing) probing.Remove(w); } }); t.IsBackground = true; t.Start();
+      }
+    }
+  }
   static DateTime lastCall = DateTime.UtcNow;
-  static void Idle() { while (true) { Thread.Sleep(100); if (dirty && (DateTime.UtcNow - lastUse).TotalMilliseconds > 400 && Monitor.TryEnter(gate)) try { if (dirty && (leds != null || Wire != null)) Restore(); } catch (Fail) { } finally { Monitor.Exit(gate); }
+  static void Idle() { while (true) { Thread.Sleep(100); usb.Tick(); if (dirty && (DateTime.UtcNow - lastUse).TotalMilliseconds > 400 && Monitor.TryEnter(gate)) try { if (dirty && (leds != null || Wire != null)) Restore(); } catch (Fail) { } finally { Monitor.Exit(gate); }
     if (!dirty && (DateTime.UtcNow - lastCall).TotalMinutes > 15) Environment.Exit(0); } }
 
   public static int PORT = 18088;                                                 // the tests take another one
   public static void Serve() {
-    var l = new TcpListener(IPAddress.Loopback, PORT); l.ExclusiveAddressUse = true; l.Start(); var i = new Thread(Idle); i.IsBackground = true; i.Start();
+    var l = new TcpListener(IPAddress.Loopback, PORT); l.ExclusiveAddressUse = true; l.Start(); var i = new Thread(Idle); i.IsBackground = true; i.Start(); var w = new Thread(Watch); w.IsBackground = true; w.Start();
     while (true) { var c = l.AcceptTcpClient(); ThreadPool.QueueUserWorkItem(delegate { try { using (c) One(c); } catch {} }); }
   }
   static void One(TcpClient c) {
@@ -209,10 +301,11 @@ public static class M60 {
     bool ok = host == "127.0.0.1:" + PORT && origin == "https://kida7.github.io"; if (ok) lastCall = DateTime.UtcNow;
     string status = "403 Forbidden", body = "";
     if (ok && lines[0].StartsWith("OPTIONS ")) status = "204 No Content";
-    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 3"; }
-    else if (ok && lines[0].StartsWith("POST /ask ") && size == 64) {
+    else if (ok && lines[0].StartsWith("GET /hello ")) { status = "200 OK"; body = "M60 4"; }
+    else if (ok && lines[0].StartsWith("GET /where ")) { wanted = Now; status = "200 OK"; body = at; }
+    else if (ok && lines[0].StartsWith("POST /ask") && size == 64) {
       var t = new byte[64]; int a = 0, r; while (a < 64 && (r = s.Read(t, a, 64 - a)) > 0) a += r;
-      try { var q = new byte[32]; for (int j = 0; j < 32; j++) q[j] = Convert.ToByte(Encoding.ASCII.GetString(t, j * 2, 2), 16); body = BitConverter.ToString(Ask(q)).Replace("-", ""); status = "200 OK"; }
+      try { var q = new byte[32]; for (int j = 0; j < 32; j++) q[j] = Convert.ToByte(Encoding.ASCII.GetString(t, j * 2, 2), 16); body = BitConverter.ToString(lines[0].StartsWith("POST /ask/usb ") ? usb.Ask(q) : lines[0].StartsWith("POST /ask/air ") ? air.Ask(q) : AskBt(q)).Replace("-", ""); status = "200 OK"; }
       catch (Fail e) { body = e.Message; status = "503 Service Unavailable"; }
       catch (FormatException) { status = "400 Bad Request"; }
     } else if (ok) status = "404 Not Found";
@@ -237,7 +330,7 @@ try {
   Set-ItemProperty $k '(default)' "URL:$name"; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty "$k\Application" ApplicationName $name; Set-ItemProperty "$k\shell\open" FriendlyAppName $name
   Set-ItemProperty "$k\shell\open\command" '(default)' $run
   $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\M60Bluetooth'; [void](New-Item -Force $k)
-  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '3'
+  Set-ItemProperty $k DisplayName $name; Set-ItemProperty $k Publisher 'kida7/mini60he-max-fw'; Set-ItemProperty $k DisplayVersion '4'
   Set-ItemProperty $k UninstallString "`"$env:SystemRoot\System32\cmd.exe`" /d /c call `"$file`" uninstall"; Set-ItemProperty $k NoModify 1 -Type DWord; Set-ItemProperty $k NoRepair 1 -Type DWord
   # An older version that still runs would keep the port. Only this program is ended, nothing else that may listen there.
   foreach ($c in @(Get-NetTCPConnection -LocalPort 18088 -State Listen -ErrorAction SilentlyContinue)) {
