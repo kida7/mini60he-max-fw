@@ -70,9 +70,9 @@ async function connect(device) {
     const fresh = {}; for (const n of P.EDITABLE) fresh[n] = await load(n);
     const pending = demo ? [] : dirty(), old = draft;             // keep edits made before a dropped link
     demo = false; saved = fresh; draft = copy(fresh); for (const n of pending) draft[n] = old[n];
-    past = []; future = []; settle(); ready(); render();
+    past = []; future = []; lost = false; settle(); ready(); render();
     log("log_read", { link: kb.link.name, n: kb.retries });
-  } catch (e) { status(e.code || "err_silent", e.vars); if (!e.code) $("status").textContent = e.message; }
+  } catch (e) { if (saved && !demo) lost = true; status(e.code || "err_silent", e.vars); if (!e.code) $("status").textContent = e.message; }
   finally { busy = false; bar(); syncStream(); }
   if (page === "fw") render();                                            // its buttons were drawn while busy
   if (saved && !demo && kb?.device.opened) await putBack();
@@ -80,7 +80,9 @@ async function connect(device) {
 /** Does the keyboard answer on this device? The dongle may be plugged in while the switch is on Bluetooth. Throws the reason if not. */
 async function answers(device) { const k = new P.Keyboard(device); try { await k.open(); await k.read("info", 2); return device; } finally { await k.close().catch(() => {}); } }
 /** Among the devices the user allowed before: the cable first, then the dongle. */
-async function allowed() {
+let probe = null;
+const allowed = () => probe ??= firstAnswering().finally(() => { probe = null; });
+async function firstAnswering() {
   const l = (await navigator.hid?.getDevices() ?? []).filter(P.linkFor).sort((a, b) => !!P.linkFor(b).live - !!P.linkFor(a).live);
   for (const d of l) try { return await answers(d); } catch { /* the next one */ }
   return null;
@@ -99,7 +101,7 @@ async function overBluetooth(launch) {
 const canConnect = !!navigator.hid || B.supported();
 let chooseFirst = false;
 async function search() {
-  if (busy) return; if (kb?.device.opened) return connect(kb.device);
+  if (busy) return; if (lost && saved) return reconnect(); if (kb?.device.opened) return connect(kb.device);
   off = false; busy = true; bar(); status("looking"); let device, bt = {};
   try {
     const choose = async () => { try { return (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { return null; } };   // refused when the click is too long ago
@@ -111,6 +113,37 @@ async function search() {
   } finally { busy = false; bar(); }
   chooseFirst = !device && bt.why !== "bt_helper"; if (device) return connect(device);
   status(!bt.why || bt.why === "bt_none" ? "looked" : bt.why); if (bt.why === "bt_helper") setUp();
+}
+/** The keyboard was moved to another link, or sleeps. While the page is shown it asks every few seconds whether the keyboard still answers; if not, it
+ *  looks on every link it may use and goes on there, with the unsaved changes. The question is one that does not keep the keyboard awake. */
+let lost = false, checking = false, lastTry = 0;
+const isBluetooth = () => kb?.link.name === "Bluetooth";
+const alive = () => (isBluetooth() && kb.measures ? kb.travel() : kb.read("info", 2)).then(() => true, () => false);
+async function check() {
+  const idle = () => !busy && !demo && !off && !!saved && !!kb && !flashing();
+  if (checking || !idle() || document.hidden) return;
+  checking = true; let device = null;
+  try {
+    if (!lost) {
+      const from = kb; if (kb.device.opened && ((streaming && !kb.link.live) || await alive() || (idle() && await alive()))) return;
+      if (from !== kb || !idle()) return;
+      lost = true; streaming = null; status("lost"); bar();
+    }
+    device = await allowed();
+    if (!device && hasProgram() && lost && Date.now() - lastTry > 10000) { if (await B.running(500)) device = await answers(new B.BluetoothKeyboard()).catch(() => null); lastTry = Date.now(); }
+  } finally { checking = false; }
+  if (device && lost && idle()) await connect(device);
+}
+setInterval(check, 4000);
+addEventListener("keydown", () => { if (lost) { lastTry = 0; check(); } });                       // it may just have woken up
+/** The button while the keyboard is lost: check() tries all that needs no question, so what is left is a device to allow, or a program to start. */
+async function reconnect() {
+  if (isBluetooth() || !hasProgram() || await B.running(300)) {
+    let device; try { device = (await navigator.hid?.requestDevice({ filters: P.FILTERS }))?.find(P.linkFor); } catch { /* cancelled */ }
+    await probe; if (!lost) return; if (device) return connect(device);
+  }
+  if (hasProgram() && !await B.running(500)) { B.launch(); status("bt_open"); await B.arrives(12000); if (lost && say[0] === "bt_open") status("lost"); }
+  lastTry = 0; check();
 }
 /** Shows how to install the program and connects as soon as it runs. */
 let watching = false;
@@ -127,13 +160,13 @@ async function disconnect() {
   if (dirty().length && !confirm(t("leave"))) return;
   const was = kb; off = true; busy = true; bar();
   try { await quiet(); } catch { /* it is leaving anyway */ }
-  await was?.close().catch(() => {}); streaming = null; kb = null; saved = draft = info = null; past = []; future = []; busy = false; status("not_connected"); render();
+  await was?.close().catch(() => {}); lost = false; streaming = null; kb = null; saved = draft = info = null; past = []; future = []; busy = false; status("not_connected"); render();
 }
 async function load(n) { if (n !== "light") return kb.read(n); const { data, sure } = await kb.readLight(); colorSure = sure; return data; }
 /** Settings can change without this page: with the keyboard's own keys, or from another program. Reads again, unless there are unsaved changes. */
 let rereading = false;
 async function sync(names) {
-  const free = () => kb?.device.opened && !busy && !demo && saved && !dirty().length && !document.hidden;
+  const free = () => kb?.device.opened && !lost && !busy && !demo && saved && !dirty().length && !document.hidden;
   if (rereading || !free()) return;
   rereading = true;
   try {
@@ -147,10 +180,10 @@ addEventListener("focus", () => sync(P.EDITABLE));
 setInterval(() => page === "led" && kb?.link.live && sync(["light"]), 3000);
 /** "1.53 patch 8"; stock and the first patches have no number. */
 const running = () => info.revision ? t("fw_name", { base: info.version, n: info.revision }) : `${info.version} · ${t("fw_" + info.fw)}`;
-const ready = () => { status("", null); $("link").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: demo ? info.version : running() })].join(" · "); battery(); };
+const ready = () => { status("", null); $("link").textContent = (demo ? t("demo_on") + " · " : "") + t("firmware", { v: demo ? info.version : running() }); battery(); };
 const hint = (key) => { status(key); setTimeout(() => say[0] === key && ready(), 4000); };
 function startDemo() {
-  demo = true; info = { version: "1.53", battery: 64, charging: false };
+  demo = true; lost = false; info = { version: "1.53", battery: 64, charging: false };
   saved = Object.fromEntries(P.EDITABLE.map((n) => [n, new Uint8Array(P.BLOCKS[n].size)]));
   for (const [id, e] of P.FN_DEFAULT) P.setEntry(saved.fn, id, e);
   for (const k of P.KEYS) P.setRt(saved.rt, k.id, { act: 150, press: 0, release: 0, continuous: false });
@@ -191,7 +224,7 @@ function battery() {
 }
 // The firmware does not count this command as activity, so asking does not keep the keyboard awake.
 setInterval(async () => {
-  if (!kb?.device.opened || busy || demo || streaming) return;
+  if (!kb?.device.opened || lost || busy || demo || streaming) return;
   try {
     info = P.parseInfo(await kb.read("info", 1)); battery(); $("battery").title = "";
     if (watch.update(info) !== null && wantsNotice()) notify(info.battery);
@@ -470,7 +503,7 @@ const wantsLive = () => !!saved && (isRt() || isLive()) && !document.hidden;
 /** Switches the stream on or off to match the page. After connecting the state is unknown, so it is always sent once. */
 async function syncStream() {
   if (wantsLive() && !ticking) ticking = requestAnimationFrame(tick);
-  if (syncing || busy || demo || !kb?.device.opened || !kb.measures) return;
+  if (syncing || busy || demo || lost || !kb?.device.opened || !kb.measures) return;
   syncing = true; if (!kb.link.live) return fetchTravel(kb).finally(() => { syncing = false; });
   try { while (kb.device.opened && !busy && streaming !== wantsLive()) { const on = wantsLive(); await kb.stream(on); streaming = on; } }
   catch (e) { log("log_live", { why: why(e) }); } finally { syncing = false; }
@@ -480,11 +513,11 @@ async function quiet() { if (streaming && kb.link.live) await kb.stream(false); 
 /** Over 2.4G and Bluetooth the page keeps asking. The samples carry their time, so the curve is right although they come in bunches. */
 async function fetchTravel(from) {
   let bad = 0, last = performance.now(); const on = () => from === kb && kb.device.opened && !busy && !demo && wantsLive();
-  while (on() && bad < 5 && performance.now() - last < 300000) {                                 // asking keeps the keyboard awake, so not for ever
+  while (on() && bad < 2 && performance.now() - last < 300000) {                                 // asking keeps the keyboard awake, so not for ever
     try { const l = await from.travel(), now = performance.now(); if (!on()) break; streaming = true; bad = 0; if (l.length) last = now; for (const s of l) feed(s, now - s.ago); await new Promise((r) => setTimeout(r, 10)); }
     catch (e) { if (!bad++) log("log_live", { why: why(e) }); await new Promise((r) => setTimeout(r, 500)); }
   }
-  if (from === kb) streaming = false;
+  if (from === kb) { streaming = false; if (bad) setTimeout(check); }
 }
 function feed({ id, depth }, now = performance.now()) {
   let p = presses.get(id);
@@ -734,14 +767,24 @@ function panel() {
   $("panel").replaceChildren(...({ keys: keysPage, adv: advPage, rt: rtPage, live: livePage, led: ledPage, device: devicePage, backup: backupPage, fw: fwPage })[page]());
   if (f) { const n = $("panel").querySelector(`[data-f="${CSS.escape(f)}"]`); n?.focus(); }
 }
+/** Which of the three links the page is on. The state is also in words, not only in the colour of the dot. */
+function drawVia() {
+  if (!$("via")) return;                                                 // the browser still has an older index.html
+  const now = saved && !demo && kb ? kb.link.name : "", state = !now ? "" : lost ? "gone" : "on";
+  const key = state === "on" ? "via_on" : state ? "via_gone" : "";
+  $("via").hidden = demo; $("via").className = state;
+  $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now }))].filter(Boolean));
+}
 function bar() {
+  drawVia();
   $("savebar").hidden = !dirty().length && !future.length; $("save").disabled = busy || !dirty().length; $("discard").disabled = busy || !dirty().length;
+  $("connect").textContent = t(saved && !demo && !lost ? "reload" : "connect");
   $("undo").disabled = busy || !past.length; $("redo").disabled = busy || !future.length; $("off").disabled = busy; $("connect").disabled = $("connect2").disabled = busy || !canConnect;
 }
 function render() {
   document.documentElement.lang = lang;
   for (const n of document.querySelectorAll("[data-t]")) n.textContent = t(n.dataset.t);
-  $("connect").textContent = t(saved && !demo ? "reload" : "connect"); $("connect").hidden = !saved || demo; $("undo").textContent = t("undo"); $("redo").textContent = t("redo"); $("lang").setAttribute("aria-label", t("language"));
+  $("connect").hidden = !saved || demo; $("undo").textContent = t("undo"); $("redo").textContent = t("redo"); $("lang").setAttribute("aria-label", t("language"));
   const alone = !saved && page === "fw";                                // the firmware page also works without a keyboard to read
   document.title = saved || alone ? `${t("nav_" + page)} – MINI60HE MAX` : "MINI60HE MAX";
   if (!saved) { pictures = []; $("board").replaceChildren(); $("stage").classList.remove("stick"); $("kb").classList.add("lit"); move(); }
@@ -777,7 +820,7 @@ async function known() {
 }
 status(navigator.hid ? "idle" : "unsupported"); loadEffects().catch(() => { /* the pictures stay still, everything else works */ }); route();
 if (navigator.hid) {
-  navigator.hid.addEventListener("disconnect", (e) => { if (kb?.device === e.device && !flashing()) status("unplugged"); });
-  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !off && !kb?.device.opened) saved ? connect(e.device) : known(); });
+  navigator.hid.addEventListener("disconnect", (e) => { if (kb?.device === e.device && !flashing()) { if (saved && !demo) lost = true; status("unplugged"); bar(); check(); } });
+  navigator.hid.addEventListener("connect", (e) => { if (P.linkFor(e.device) && !demo && !off) saved ? check() : known(); });
   known();
 }
