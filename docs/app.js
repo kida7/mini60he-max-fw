@@ -167,7 +167,7 @@ async function reconnect() {
 /** Shows how to install the program and connects as soon as it runs. */
 let watching = false;
 async function setUp() {
-  const box = $("bthelp"); box.hidden = false; box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
+  const box = $("bthelp"), old = program > 0 && program < B.NEWEST; box.hidden = false; if ($("bthelpold")) $("bthelpold").hidden = !old; box.scrollIntoView({ block: "nearest" }); if (watching) return; watching = true;
   const over = () => box.hidden, found = await B.arrives(1800000, { each: 60000, pause: 1500, stop: over, least: B.NEWEST }); watching = false;
   if (found && !box.hidden) { program = await B.running(3000); store.set("bluetooth-program", "1"); box.hidden = true; off = false; follow(); }
 }
@@ -792,9 +792,10 @@ function panel() {
 function drawVia() {
   if (!$("via")) return;                                                 // the browser still has an older index.html
   const now = (saved || reading) && !demo && kb ? kb.link.name : "", state = reading ? "read" : !now ? "" : lost ? "gone" : "on";
+  const outdated = state && program > 0 && program < B.NEWEST;                // then the page cannot follow the keyboard
   const key = state && { on: "via_on", read: "via_read", gone: "via_gone" }[state];
   $("via").hidden = demo; $("via").className = state;
-  $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now }))].filter(Boolean));
+  $("via").replaceChildren(...[el("div", { className: "ways" }, ...P.LINKS.map((l) => el("span", { className: l.name === now ? "here" : "" }, l.name))), key && el("p", {}, t(key, { link: now })), outdated && el("a", { href: "m60-bluetooth.cmd", download: "", className: "warn", onclick: () => setUp() }, t("via_old"))].filter(Boolean));
 }
 function bar() {
   drawVia();
