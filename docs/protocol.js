@@ -178,7 +178,7 @@ export const KEYS = [
 export const keyById = new Map(KEYS.map((k) => [k.id, k]));
 
 // What the firmware puts in an empty Fn slot (read from its own table at 0x16C4A).
-export const FW_REVISION = 10;                                     // REVISION in tools/patch_unique.py
+export const FW_REVISION = 12;                                     // REVISION in tools/patch_unique.py
 const F = (code) => [13, 0, 0, code], K = (u, m = 0) => [2, m, u, 0], C = (v) => [3, v & 255, v >> 8, 0];
 export const FN_DEFAULT = new Map([
   [0, F(1)], ...Array.from({ length: 12 }, (_, i) => [0x11 + i, K(0x3a + i)]), [0x20, K(0x35)],
@@ -195,7 +195,11 @@ export const setEntry = (map, id, e) => map.set(e, id * 4);
  *  MOVED does nothing too, and marks a Fn key whose factory function now lives on another key. (tests/emulate_keys.py) */
 export const NOTHING = [3, 0, 0, 0], MOVED = [3, 0, 0, 1], TAKEN = [3, 0, 0, 2];   // TAKEN: the same, set by the patched firmware itself (tools/patch_unique.py)
 export const isNothing = (e) => e[0] === 3 && !e[1] && !e[2];
-const isBare = (e) => e[0] === 2 && !e[1] && !e[2], eq = (a, b) => a.every((v, i) => v === b[i]);
+const isBare = (e) => e[0] === 2 && !e[1] && !e[2] && !e[3], eq = (a, b) => a.every((v, i) => v === b[i]);
+/** Priority key (firmware patch 12, tools/patch_priority.py): an ordinary key or modifier whose last byte is 1, or 2 to leave the modifiers alone.
+ *  While it is held the computer sees only this key. Older firmware takes it for an ordinary key. */
+export const PRIORITY_FROM = 12, isPriority = (e) => e[0] === 2 && e[3] > 0;
+export const canPriority = (e) => e[0] === 2 && (e[2] ? !e[1] && e[2] >= 4 && (e[2] < 0x78 || (e[2] >= 0xe0 && e[2] < 0xe8)) : !!e[1] && !(e[1] & e[1] - 1));
 export const isEmpty = (e) => e.every((v) => v === 0);
 export const isFnDefault = (id, e) => isEmpty(e) || (FN_DEFAULT.has(id) && FN_DEFAULT.get(id).every((v, i) => v === e[i]));
 // The Fn block is read from RAM with defaults filled in, so "empty" and "default" are the same thing.
@@ -227,7 +231,7 @@ export const defaultEntry = (layer, id) => layer === "fn" ? FN_DEFAULT.get(id) |
   : (([u]) => u >= 0xe0 ? [2, 1 << (u - 0xe0), 0, 0] : [2, 0, u, 0])([keyById.get(id).usage]);
 /** The base layer has three ways to say "factory": empty, a modifier bit, or the plain usage (what a real keyboard returns, also for Ctrl or Shift). */
 export const isDefault = (layer, id, e) => layer === "fn" ? isFnDefault(id, e)
-  : isEmpty(e) || isBare(e) || defaultEntry(layer, id).every((v, i) => v === e[i]) || (e[0] === 2 && !e[1] && e[2] === keyById.get(id).usage);
+  : isEmpty(e) || isBare(e) || defaultEntry(layer, id).every((v, i) => v === e[i]) || (e[0] === 2 && !e[1] && !e[3] && e[2] === keyById.get(id).usage);
 /** What the key does right now, factory assignment included. */
 export const effective = (layer, map, id) => { const e = entry(map, id); return isDefault(layer, id, e) ? defaultEntry(layer, id) : isBare(e) ? defaultEntry("base", id) : e; };
 export function sameBase(a, b) {
@@ -242,6 +246,7 @@ export const usageName = (u, t) => HID[u] || (u >= 0xe0 && u < 0xe8 ? t("mod_" +
 export function describe(e, t) {
   const [k, a, b, c] = e, u = (v) => usageName(v, t);
   if (k === 1) return t("mouse");
+  if (isPriority(e)) return "★ " + describe([k, a, b, 0], t);
   if (k === 2) return [...MODS.filter((m) => a & m).map((m) => t("mod_" + m)), ...(b ? [u(b)] : [])].join(" + ") || t("nothing");
   if (isNothing(e)) return t("nothing");
   if (k === 3) { const v = a | b << 8; return MEDIA.includes(v) ? t("media_" + v.toString(16)) : t("media_other", { code: v.toString(16) }); }
@@ -309,11 +314,11 @@ export const twins = (maps) => FUNCS.map(F).map((e) => ({ e, at: ["base", "fn"].
 export function settle(maps) {
   for (const k of KEYS) if ([MOVED, TAKEN].some((m) => eq(m, entry(maps.fn, k.id))) && !holders(maps, "fn", k.id, defaultEntry("fn", k.id)).length) setEntry(maps.fn, k.id, [0, 0, 0, 0]);
 }
-/** Keys with DKS, tap/hold, toggle, SOCD or Rappy Snappy. A pair is one item with both key ids, in the stored order. */
+/** Keys with priority, DKS, tap/hold, toggle, SOCD or Rappy Snappy. A pair is one item with both key ids, in the stored order. */
 export function advanced(map) {
   const out = [], done = new Set();
   for (const k of KEYS) {
-    const e = entry(map, k.id); if (![8, 9, 10, 11, 12].includes(e[0]) || done.has(k.id)) continue;
+    const e = entry(map, k.id); if (!([8, 9, 10, 11, 12].includes(e[0]) || isPriority(e)) || done.has(k.id)) continue;
     const ids = isPair(e) ? pairOf(map, e).sort((x, y) => (y.usage === e[2]) - (x.usage === e[2])).map((x) => x.id) : [k.id];
     ids.forEach((i) => done.add(i)); out.push({ ids, e });
   }
@@ -366,9 +371,10 @@ export function setRt(block, id, v) {
 
 // ---- general settings -------------------------------------------------------
 export const RATES = [125, 250, 500, 1000, 2000, 4000, 8000];
-export function parseInfo(d) {
+/** known: false for the cable with firmware before patch 11. Its answer has other bytes where the battery is over 2.4G. Level 255: not measured yet. */
+export function parseInfo(d, known = true) {
   const bcd = (v) => (v >> 4) * 10 + (v & 15);
-  return { version: `${d[9]}.${String(bcd(d[8])).padStart(2, "0")}`, mode: ["USB", "Bluetooth", "2.4G"][d[16]] || "?", battery: Math.min(100, d[17]), charging: !!d[18] };
+  return { version: `${d[9]}.${String(bcd(d[8])).padStart(2, "0")}`, mode: ["USB", "Bluetooth", "2.4G"][d[16]] || "?", battery: known && d[17] !== 255 ? Math.min(100, d[17]) : null, charging: known && !!d[18] };
 }
 export const SLEEP = [1, 2, 3, 5, 10, 15, 30, 60, 120, 240, 0];   // minutes, one byte; 0 = never (checked in tests/emulate_power.py)
 export const GAME = { sleep: 3, rate: 5, top: 8, bottom: 9, stability: 11, autocal: 14, nkro: 17 };
@@ -400,6 +406,7 @@ export const fromHex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 1
 export class BatteryWatch {
   constructor(steps = [20, 10, 5]) { this.steps = steps; this.reached = Infinity; }
   update({ battery, charging }) {
+    if (battery === null) return null;
     if (charging || battery > this.steps[0] + 2) { this.reached = Infinity; return null; }
     const step = this.steps.filter((s) => battery <= s).pop();
     if (step === undefined || step >= this.reached || battery === 0) return null;

@@ -68,7 +68,7 @@ async function connect(device, moved = false) {
     if (kb) await kb.close().catch(() => {});
     kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; reading = true; bar(); await kb.open();
     status("reading");
-    info = P.parseInfo(await kb.read("info")); info.fw = await kb.firmware(); info.revision = kb.revision;
+    const raw = await kb.read("info"), fw = await kb.firmware(); info = parseInfo(raw); info.fw = fw; info.revision = kb.revision;
     const fresh = {}; for (const n of P.EDITABLE) fresh[n] = moved ? saved[n] : await load(n);
     const pending = demo ? [] : dirty(), old = draft;             // keep edits made before a dropped link
     demo = false; saved = fresh; draft = copy(fresh); for (const n of pending) draft[n] = old[n];
@@ -280,16 +280,17 @@ async function save() {
 const watch = new P.BatteryWatch();
 const wantsNotice = () => store.get("battery-notice") === "1" && "Notification" in window && Notification.permission === "granted";
 const notify = (n) => new Notification(t("low_title", { n }), { body: t("low_body"), icon: "icon.svg", tag: "battery" });
+const parseInfo = (raw) => P.parseInfo(raw, B.wayOf(kb.link) !== "usb" || kb.revision >= 11);
 function battery() {
-  $("battery").textContent = info ? t("battery", { n: info.battery }) + (info.charging ? ` (${t("charging")})` : "") : "";
-  $("battery").className = info && info.battery <= 20 && !info.charging ? "low" : "";
+  $("battery").textContent = info ? info.battery === null ? t("battery_none") : t("battery", { n: info.battery }) + (info.charging ? ` (${t("charging")})` : "") : "";
+  $("battery").className = info && info.battery !== null && info.battery <= 20 && !info.charging ? "low" : "";
 }
 let skipped = 0;                                                         // over 2.4G every five minutes
 // The firmware does not count this command as activity, so asking does not keep the keyboard awake.
 setInterval(async () => {
   if (!kb?.device.opened || lost || busy || demo || streaming || (wayNow() === "air" && ++skipped % 5)) return;
   try {
-    info = P.parseInfo(await kb.read("info", 1)); battery(); $("battery").title = "";
+    info = { ...info, ...parseInfo(await kb.read("info", 1)) }; battery(); $("battery").title = "";
     if (watch.update(info) !== null && wantsNotice()) notify(info.battery);
   } catch { $("battery").title = t("batt_old"); }
 }, 60_000);
@@ -485,15 +486,19 @@ function advPage() {
   };
   const items = P.advanced(draft.base).map(({ ids, e }) => {
     const [id, two] = ids, tag = "adv" + id, set = (i, v) => assign(id, e.map((x, n) => n === i ? v : x), two), out = (i, label) => slot(tag + i, label, nameOf(e[i]), isOut, (w) => set(i, usageOf(w)));
-    const body = e[0] === 8 ? dksEditor(id, e[1]) : e[0] === 12 ? [el("div", { className: "slots" }, el("kbd", {}, nameOf(e[2])), link("↕"), el("kbd", {}, nameOf(e[3]))), help(t("rs_fn"), "warn")]
+    const body = P.isPriority(e) ? [el("div", { className: "slots" }, el("kbd", {}, labelOf(id)), ...(P.isDefault("base", id, [2, e[1], e[2], 0]) ? [] : [link("→"), el("kbd", {}, P.describe([2, e[1], e[2], 0], t))])),
+        el("div", { className: "row" }, ...[1, 2].map((m) => toggleBtn(t("prio_" + m), e[3] === m, () => set(3, m)))), e[3] === 1 && help(t("prio_mods"))].filter(Boolean)
+      : e[0] === 8 ? dksEditor(id, e[1]) : e[0] === 12 ? [el("div", { className: "slots" }, el("kbd", {}, nameOf(e[2])), link("↕"), el("kbd", {}, nameOf(e[3]))), help(t("rs_fn"), "warn")]
       : e[0] === 11 ? [el("div", { className: "slots" }, el("kbd", {}, nameOf(e[2])), link("↔"), el("kbd", {}, nameOf(e[3]))),
         el("div", { className: "row" }, ...P.SOCD.map((m) => toggleBtn(t("socd_" + m, { key: nameOf(e[m === 2 ? 3 : 2]) }), e[1] === m, () => set(1, m))))]
       : e[0] === 9 ? [el("div", { className: "slots" }, el("kbd", {}, labelOf(id)), link("→"), out(2, t("tap")), out(1, t("hold"))), holdTime(id, e)]
       : [el("div", { className: "slots" }, el("kbd", {}, labelOf(id)), link("→"), out(1, t("toggle_key")))];
-    const item = el("div", { className: "item" }, el("div", { className: "row" }, el("h3", {}, t({ 8: "dks", 12: "rs", 9: "tap", 10: "toggle", 11: "socd" }[e[0]] + "_title")), btn(t("remove"), () => assign(id, [0, 0, 0, 0], two), { className: "push" })), ...body); item.dataset.item = id; return item;
+    const item = el("div", { className: "item" }, el("div", { className: "row" }, el("h3", {}, t({ 2: "prio", 8: "dks", 12: "rs", 9: "tap", 10: "toggle", 11: "socd" }[e[0]] + "_title")), btn(t("remove"), () => assign(id, P.isPriority(e) ? [2, e[1], e[2], 0] : [0, 0, 0, 0], two), { className: "push" })), ...body); item.dataset.item = id; return item;
   });
   const extra = [...modUsages, ...P.CONTROL.filter((u) => u !== 0xaf)].map((u) => { const e = keyEntry(u), text = nameOf(u); return source(btn(text, () => fillArmed({ e })), { e, text }); });
-  return [el("div", { className: "stack" },
+  const now = (w) => P.effective("base", draft.base, w.id), prio = box("prio", slot("p0", t("slot_key"), "", (w) => isKey(w) && P.canPriority(now(w)), (w) => assign(w.id, [...now(w).slice(0, 3), 1])));
+  if (!demo && !(info.revision >= P.PRIORITY_FROM)) prio.append(help(t("prio_old", { n: P.PRIORITY_FROM }), "warn"));
+  return [el("div", { className: "stack" }, prio,
       pair("rs", "↕", 12, 0), pair("socd", "↔", 11, 3),
       box("dks", slot("d0", t("slot_key"), "", (w) => isKey(w) && isOut(w), addDks)),
       box("tap", slot("t0", t("slot_key"), labelOf(tap[0]), isKey, setTap(0)), link("→"), slot("t1", t("tap"), nameOf(tap[1]), isOut, setTap(1)), slot("t2", t("hold"), nameOf(tap[2]), isOut, setTap(2))),
@@ -705,7 +710,7 @@ function devicePage() {
     el("section", { className: "card" }, el("h2", {}, t("batt_title")), sw(t("batt_notify"), t("batt_help"), notice, async (on) => {
       if (on && "Notification" in window && Notification.permission === "default") await Notification.requestPermission();
       store.set("battery-notice", on && "Notification" in window && Notification.permission === "granted" ? "1" : "0"); render();
-    }), blocked && help(t("batt_denied"), "warn"), el("div", { className: "row" }, notice && btn(t("batt_test"), () => notify(info.battery)), installer && btn(t("batt_install"), async () => { const i = installer; installer = null; await i.prompt(); render(); })),
+    }), blocked && help(t("batt_denied"), "warn"), el("div", { className: "row" }, notice && btn(t("batt_test"), () => notify(info.battery ?? 20)), installer && btn(t("batt_install"), async () => { const i = installer; installer = null; await i.prompt(); render(); })),
       el("h3", {}, t("batt_light")), help(t("batt_light_help"))),
     el("section", { className: "card" }, el("h2", {}, t("perf")), el("h3", {}, t("rate")), el("div", { className: "row" }, ...P.RATES.map((r, i) => toggleBtn(r + " Hz", g[G.rate] === i, () => set(G.rate)(i)))),
       sw(t("stability"), t("stability_help"), !!g[G.stability], set(G.stability)), sw(t("autocal"), t("autocal_help"), !!g[G.autocal], set(G.autocal)), sw(t("nkro"), null, !!g[G.nkro], set(G.nkro)),
