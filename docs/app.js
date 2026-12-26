@@ -67,7 +67,7 @@ async function connect(device) {
     if (kb) await kb.close().catch(() => {});
     kb = new P.Keyboard(device, { log }); kb.onTravel = feed; streaming = null; await kb.open();
     status("reading");
-    info = P.parseInfo(await kb.read("info")); info.fw = await kb.firmware();
+    info = P.parseInfo(await kb.read("info")); info.fw = await kb.firmware(); info.revision = kb.revision;
     const fresh = {}; for (const n of P.EDITABLE) fresh[n] = await load(n);
     const pending = demo ? [] : dirty(), old = draft;             // keep edits made before a dropped link
     demo = false; saved = fresh; draft = copy(fresh); for (const n of pending) draft[n] = old[n];
@@ -104,7 +104,9 @@ async function sync(names) {
 }
 addEventListener("focus", () => sync(P.EDITABLE));
 setInterval(() => page === "led" && kb?.link.live && sync(["light"]), 3000);
-const ready = () => { status("", null); $("link").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: info.version }) + (demo ? "" : ` (${t("fw_" + info.fw)})`)].join(" · "); battery(); };
+/** "1.53 patch 8"; stock and the first patches have no number. */
+const running = () => info.revision ? t("fw_name", { base: info.version, n: info.revision }) : `${info.version} · ${t("fw_" + info.fw)}`;
+const ready = () => { status("", null); $("link").textContent = [demo ? t("demo_on") : kb.link.name, t("firmware", { v: demo ? info.version : running() })].join(" · "); battery(); };
 const hint = (key) => { status(key); setTimeout(() => say[0] === key && ready(), 4000); };
 function startDemo() {
   demo = true; info = { version: "1.53", battery: 64, charging: false };
@@ -655,7 +657,7 @@ function fwPage() {
     : job?.phase === "failed" ? card(el("h2", {}, t("fw_failed")), help(LANGS.en[job.why] ? t(job.why) : job.why, "warn"), help(t(job.restarted ? "fw_failed_restarted" : job.erased ? "fw_failed_erased" : "fw_failed_safe"))) : null;
   const why = demo ? "fw_need_real" : !open ? "fw_need_connect" : dirty().length ? "fw_need_save" : "";
   const main = card(el("h2", {}, t("nav_fw")),
-    el("div", { className: "stats" }, line("fw_now", info?.fw ? `${info.version} · ${t("fw_" + info.fw)}` : "–"), line("fw_latest", latest ? t("fw_name", { base: latest.base, n: latest.revision }) : latestError ? "–" : "…")),
+    el("div", { className: "stats" }, line("fw_now", info?.fw ? running() : t("fw_unknown")), line("fw_latest", latest ? t("fw_name", { base: latest.base, n: latest.revision }) : latestError ? "–" : "…")),
     latestError && el("div", { className: "row" }, help(t(latestError), "warn"), btn(t("retry"), () => { latestError = ""; render(); })),
     why && help(t(why), "warn"), info?.fw === "new" && help(t("fw_up_to_date")),
     el("div", { className: "row" }, btn(t(info?.fw === "new" ? "fw_again" : info?.fw === "old" ? "fw_update" : "fw_install"), () => update(latest.image), { className: info?.fw === "new" ? "" : "main", disabled: wait || !latest }), !saved && btn(t("connect"), () => connect(null), { disabled: busy || !navigator.hid }), !saved && btn(t("connect_bt"), connectBluetooth, { disabled: busy || !B.supported() })),

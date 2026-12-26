@@ -120,7 +120,8 @@ export class Keyboard {
   /** Which firmware runs: "stock", "old" (patched, before 0x195F8 held a sign and a revision) or "new". Reads its code, offsets from flash 0x9600. */
   firmware() { return this.#serial(async () => {
     const sign = await this.#peek(BLOCKS.base.read, 0xfff8, 8);
-    if (String.fromCharCode(...sign.slice(0, 4)) === "M60E" && sign[4] >= FW_REVISION) return "new";
+    this.revision = String.fromCharCode(...sign.slice(0, 4)) === "M60E" ? sign[4] : null;              // null: stock, or a patch without a number
+    if (this.revision >= FW_REVISION) return "new";
     return equal(await this.#peek(BLOCKS.base.read, 0x3a44, 4), [0x17, 0x28, 0x2b, 0xd1]) ? "stock" : "old";                // 0xD044: the Bluetooth lights
   }); }
   /** Is this really a MINI60HE MAX? The name sits in the firmware at 0x16F8A (V1.53, also patched) or 0x16F7E (V1.52); other models may share the USB id. */
